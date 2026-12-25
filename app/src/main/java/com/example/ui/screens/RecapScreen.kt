@@ -1,14 +1,12 @@
 package com.example.ui.screens
 
-import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,82 +20,87 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Assessment
-import com.example.data.model.SchoolClass
-import com.example.data.model.Student
-import com.example.data.model.StudentScore
-import com.example.ui.theme.*
+import com.example.domain.GradingEngine
+import com.example.ui.components.LishBadgeTone
+import com.example.ui.components.LishEmptyState
+import com.example.ui.components.LishStatusBadge
+import com.example.ui.theme.LishThemeTokens
 import com.example.ui.viewmodel.LishNilaiViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecapScreen(
     viewModel: LishNilaiViewModel
 ) {
     val context = LocalContext.current
+    val ext = LishThemeTokens.colors
+    val allClasses by viewModel.allClasses.collectAsState()
     val selectedClass by viewModel.selectedClass.collectAsState()
     val students by viewModel.classStudents.collectAsState()
     val assessments by viewModel.classAssessments.collectAsState()
-    val currentScores by viewModel.currentScores.collectAsState()
+    val classAllScores by viewModel.classAllScores.collectAsState()
+    val displayScale by viewModel.displayScale.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedFilterAssessmentId by remember { mutableStateOf<Long?>(null) }
     var customKkm by remember { mutableStateOf(selectedClass?.defaultKkm ?: 75) }
     var showKkmDialog by remember { mutableStateOf(false) }
+    var classDropdownExpanded by remember { mutableStateOf(false) }
 
-    // Update customKkm when selectedClass changes
     LaunchedEffect(selectedClass) {
         selectedClass?.defaultKkm?.let { customKkm = it }
     }
 
-    // Load all scores across all assessments for this class
-    // We can collect all scores
-    val allClassScoresMap = remember(students, assessments, currentScores) {
-        // Collect mapping of Pair(assessmentId, studentId) -> StudentScore
-        val map = mutableMapOf<Pair<Long, Long>, StudentScore>()
-        currentScores.forEach { sc ->
-            map[Pair(sc.assessmentId, sc.studentId)] = sc
-        }
-        map
-    }
-
-    // Filter students
-    val filteredStudents = remember(students, searchQuery) {
-        if (searchQuery.isBlank()) students
-        else students.filter { it.name.contains(searchQuery, ignoreCase = true) || it.nis.contains(searchQuery) }
-    }
-
-    // Compute Class Stats
-    val studentAverages = remember(students, assessments, currentScores) {
-        students.map { student ->
-            val scores = assessments.mapNotNull { a ->
-                allClassScoresMap[Pair(a.id, student.id)]?.finalScore
-            }
-            if (scores.isNotEmpty()) scores.average() else 0.0
+    LaunchedEffect(assessments) {
+        if (selectedFilterAssessmentId != null && assessments.none { it.id == selectedFilterAssessmentId }) {
+            selectedFilterAssessmentId = null
         }
     }
 
-    val highestScore = remember(studentAverages) {
-        if (studentAverages.isNotEmpty()) "%.1f".format(studentAverages.maxOrNull() ?: 0.0) else "-"
+    val allClassScoresMap = remember(classAllScores) {
+        classAllScores.associateBy { Pair(it.assessmentId, it.studentId) }
     }
-    val lowestScore = remember(studentAverages) {
-        if (studentAverages.isNotEmpty()) "%.1f".format(studentAverages.minOrNull() ?: 0.0) else "-"
+
+    val activeAssessments = remember(assessments, selectedFilterAssessmentId) {
+        if (selectedFilterAssessmentId == null) assessments
+        else assessments.filter { it.id == selectedFilterAssessmentId }
     }
-    val classAvg = remember(studentAverages) {
-        if (studentAverages.isNotEmpty()) "%.1f".format(studentAverages.average()) else "-"
+
+    val classAggregation = remember(students, activeAssessments, allClassScoresMap, displayScale, customKkm) {
+        GradingEngine.aggregateClass(
+            students = students,
+            assessments = activeAssessments,
+            scoresMap = allClassScoresMap,
+            displayScale = displayScale,
+            classDefaultKkm = customKkm
+        )
     }
-    val passRate = remember(studentAverages, customKkm) {
-        if (studentAverages.isNotEmpty()) {
-            val passed = studentAverages.count { it >= customKkm }
-            val pct = (passed.toDouble() / studentAverages.size.toDouble()) * 100.0
-            "${pct.toInt()}%"
-        } else "0%"
+
+    val filteredAggregations = remember(classAggregation, searchQuery) {
+        if (searchQuery.isBlank()) classAggregation.studentAggregations
+        else classAggregation.studentAggregations.filter { agg ->
+            agg.student.name.contains(searchQuery, ignoreCase = true) ||
+                agg.student.nis.contains(searchQuery)
+        }
     }
+
+    val classAvg = GradingEngine.formatScore(classAggregation.classAverage, displayScale)
+    val highestScore = GradingEngine.formatScore(classAggregation.highestScore, displayScale)
+    val lowestScore = GradingEngine.formatScore(classAggregation.lowestScore, displayScale)
+    val passRate = classAggregation.passRatePercent?.let { "$it%" } ?: "-"
+    val kkmConvertedDisplay = GradingEngine.formatScore(
+        GradingEngine.convertKkm(customKkm, GradingEngine.SCALE_0_100, displayScale),
+        displayScale
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp)
     ) {
         Spacer(modifier = Modifier.height(12.dp))
@@ -106,10 +109,14 @@ fun RecapScreen(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCardLight),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, ext.softDivider),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,104 +124,242 @@ fun RecapScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Rekapitulasi Semester",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = TealPrimaryDark
+                            text = if (selectedFilterAssessmentId == null) "Rekapitulasi Nilai" else "Rekap Penilaian Terpilih",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = "${selectedClass?.name ?: "Kelas"} • ${selectedClass?.subject ?: "Mata Pelajaran"}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { classDropdownExpanded = true }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${selectedClass?.name ?: "Pilih Kelas"} • ${selectedClass?.subject ?: "Mata Pelajaran"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 200.dp)
+                                )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "Ganti Kelas",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = classDropdownExpanded,
+                                onDismissRequest = { classDropdownExpanded = false }
+                            ) {
+                                allClasses.forEach { c ->
+                                    DropdownMenuItem(
+                                        text = { Text("${c.name} — ${c.subject}") },
+                                        onClick = {
+                                            viewModel.selectClass(c.id)
+                                            classDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    // KKM Badge & Edit Trigger
-                    Surface(
+                    OutlinedButton(
+                        onClick = { showKkmDialog = true },
                         shape = RoundedCornerShape(10.dp),
-                        color = AmberTertiaryContainer,
-                        modifier = Modifier
-                            .clickable { showKkmDialog = true }
-                            .border(1.dp, AmberTertiary, RoundedCornerShape(10.dp))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = null, tint = OnAmberTertiaryContainer, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "KKM: $customKkm",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = OnAmberTertiaryContainer
-                            )
-                        }
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = "Atur KKM",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "KKM $kkmConvertedDisplay",
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                // Skala Hasil Toggle (0-100 vs 1-5)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Skala:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilterChip(
+                        selected = displayScale == GradingEngine.SCALE_0_100,
+                        onClick = { viewModel.setDisplayScale(GradingEngine.SCALE_0_100) },
+                        label = { Text("0–100", fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = displayScale == GradingEngine.SCALE_1_5,
+                        onClick = { viewModel.setDisplayScale(GradingEngine.SCALE_1_5) },
+                        label = { Text("1–5", fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
 
-                // Export Buttons Row (Excel & PDF)
+                // Export Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
                         onClick = { viewModel.exportPdf(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = RedError),
-                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("export_pdf_button"),
-                        contentPadding = PaddingValues(vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ekspor PDF", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Ekspor PDF", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
 
-                    Button(
+                    OutlinedButton(
                         onClick = { viewModel.exportExcel(context) },
-                        colors = ButtonDefaults.buttonColors(containerColor = GreenSuccess),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("export_excel_button"),
-                        contentPadding = PaddingValues(vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
                         Icon(Icons.Default.TableView, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Ekspor Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Ekspor Excel", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // === ASSESSMENT FILTER CHIPS ===
+        if (assessments.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedFilterAssessmentId == null,
+                        onClick = { selectedFilterAssessmentId = null },
+                        label = { Text("Semua (${assessments.size})", fontWeight = FontWeight.SemiBold) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+                items(assessments, key = { it.id }) { a ->
+                    FilterChip(
+                        selected = selectedFilterAssessmentId == a.id,
+                        onClick = { selectedFilterAssessmentId = a.id },
+                        label = { Text(a.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
 
         // === STATS SUMMARY BAR ===
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SummaryChip(label = "Rerata", value = classAvg, color = TealPrimary, modifier = Modifier.weight(1f))
-            SummaryChip(label = "Tertinggi", value = highestScore, color = GreenSuccess, modifier = Modifier.weight(1f))
-            SummaryChip(label = "Terendah", value = lowestScore, color = RedError, modifier = Modifier.weight(1f))
-            SummaryChip(label = "% Tuntas", value = passRate, color = IndigoSecondary, modifier = Modifier.weight(1f))
+            SummaryMetricBox(
+                label = "Rerata",
+                value = classAvg,
+                valueColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricBox(
+                label = "Tertinggi",
+                value = highestScore,
+                valueColor = ext.onGoldContainer,
+                containerColor = ext.goldContainer,
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricBox(
+                label = "Terendah",
+                value = lowestScore,
+                valueColor = if (classAggregation.totalBelowKkmCases > 0) ext.alertRed else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricBox(
+                label = "Tuntas",
+                value = passRate,
+                valueColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        if (classAggregation.unscoredStudentCount > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "${classAggregation.unscoredStudentCount} siswa belum memiliki nilai (tidak dihitung sebagai 0).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
 
-        // Search Bar
+        Spacer(modifier = Modifier.height(8.dp))
+
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Cari siswa...") },
+            placeholder = { Text("Cari nama atau NIS siswa...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 2.dp),
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Clear, contentDescription = "Hapus pencarian")
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
             singleLine = true
         )
@@ -223,36 +368,48 @@ fun RecapScreen(
 
         // === STUDENTS RECAP LIST ===
         if (students.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ext.softDivider)
             ) {
-                Text(
-                    "Belum ada siswa di kelas ini.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                LishEmptyState(
+                    icon = Icons.Default.TableChart,
+                    title = "Belum Ada Siswa",
+                    description = "Tambahkan siswa di tab Kelola untuk melihat rekapitulasi nilai."
+                )
+            }
+        } else if (filteredAggregations.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ext.softDivider)
+            ) {
+                LishEmptyState(
+                    icon = Icons.Default.SearchOff,
+                    title = "Siswa Tidak Ditemukan",
+                    description = "Coba kata kunci pencarian lain."
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 80.dp)
+                contentPadding = PaddingValues(bottom = 88.dp)
             ) {
-                items(filteredStudents) { student ->
+                items(filteredAggregations, key = { it.student.id }) { agg ->
                     StudentRecapCard(
-                        student = student,
-                        assessments = assessments,
-                        scoresMap = allClassScoresMap,
-                        kkmThreshold = customKkm
+                        studentAggregation = agg,
+                        assessments = activeAssessments,
+                        displayScale = displayScale
                     )
                 }
             }
         }
     }
 
-    // === KKM ADJUSTMENT DIALOG ===
     if (showKkmDialog) {
         var kkmInput by remember { mutableStateOf(customKkm.toString()) }
         AlertDialog(
@@ -261,14 +418,14 @@ fun RecapScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Nilai siswa yang berada di bawah angka KKM ini akan secara otomatis ditandai MERAH pada seluruh tabel dan laporan.",
-                        fontSize = 12.sp,
+                        "Masukkan KKM dalam skala 0–100. Siswa dengan nilai di bawah KKM akan ditandai perlu remedial. Nilai kosong tidak dihitung sebagai 0.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = kkmInput,
                         onValueChange = { if (it.all { c -> c.isDigit() }) kkmInput = it },
-                        label = { Text("Nilai KKM (Misal: 75)") },
+                        label = { Text("Nilai KKM (0–100)") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("kkm_dialog_input"),
@@ -279,19 +436,23 @@ fun RecapScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val parsed = kkmInput.toIntOrNull() ?: 75
+                        val parsed = (kkmInput.toIntOrNull() ?: 75).coerceIn(0, 100)
                         customKkm = parsed
                         selectedClass?.let { cls ->
                             viewModel.updateClass(cls.copy(defaultKkm = parsed))
                         }
                         showKkmDialog = false
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Terapkan")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showKkmDialog = false }) {
+                TextButton(
+                    onClick = { showKkmDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Batal")
                 }
             }
@@ -300,59 +461,68 @@ fun RecapScreen(
 }
 
 @Composable
-private fun SummaryChip(
+private fun SummaryMetricBox(
     label: String,
     value: String,
-    color: Color,
+    valueColor: Color,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     modifier: Modifier = Modifier
 ) {
+    val ext = LishThemeTokens.colors
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = SurfaceElevated
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, ext.softDivider)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = color)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                value,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = valueColor,
+                maxLines = 1
+            )
         }
     }
 }
 
-// === DETAILED STUDENT RECAP CARD ===
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StudentRecapCard(
-    student: Student,
+    studentAggregation: GradingEngine.StudentAggregation,
     assessments: List<Assessment>,
-    scoresMap: Map<Pair<Long, Long>, StudentScore>,
-    kkmThreshold: Int
+    displayScale: String
 ) {
-    // Calculate student average and below KKM count
-    val scoresList = assessments.map { a ->
-        Pair(a, scoresMap[Pair(a.id, student.id)]?.finalScore)
-    }
-
-    val validScores = scoresList.mapNotNull { it.second }
-    val average = if (validScores.isNotEmpty()) validScores.average() else 0.0
-
-    val belowKkmItems = scoresList.filter { pair ->
-        val sc = pair.second ?: 0.0
-        sc < (pair.first.kkm) || sc < kkmThreshold
-    }
-    val isUnderKkm = average < kkmThreshold || belowKkmItems.isNotEmpty()
+    val ext = LishThemeTokens.colors
+    val student = studentAggregation.student
+    val average = studentAggregation.averageScore
+    val hasAnyScore = average != null
+    val isUnderKkm = hasAnyScore && studentAggregation.isBelowKkm
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isUnderKkm) RedErrorContainer.copy(alpha = 0.35f) else SurfaceCardLight
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUnderKkm) ext.alertRed.copy(alpha = 0.28f) else ext.softDivider
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header Row: Student Name, NIS, Average Badge
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -364,16 +534,20 @@ private fun StudentRecapCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(if (student.gender == "P") Color(0xFFFCE7F3) else IndigoSecondaryContainer),
+                            .background(
+                                if (student.gender == "P") MaterialTheme.colorScheme.tertiaryContainer
+                                else MaterialTheme.colorScheme.primaryContainer
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = student.name.take(1).uppercase(),
                             fontWeight = FontWeight.Bold,
-                            color = if (student.gender == "P") Color(0xFF9D174D) else OnIndigoSecondaryContainer,
-                            fontSize = 14.sp
+                            color = if (student.gender == "P") MaterialTheme.colorScheme.onTertiaryContainer
+                            else MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = 15.sp
                         )
                     }
 
@@ -382,86 +556,106 @@ private fun StudentRecapCard(
                     Column {
                         Text(
                             text = student.name,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = OnSurfaceLight
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (student.nis.isNotBlank()) {
-                            Text(
-                                text = "NIS: ${student.nis} (${student.gender})",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = buildString {
+                                if (student.nis.isNotBlank()) append("NIS ${student.nis} • ")
+                                append("${studentAggregation.scoredCount}/${assessments.size} dinilai")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
-                // Average Score Pill
-                Column(horizontalAlignment = Alignment.End) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isUnderKkm) RedError else GreenSuccess
-                    ) {
-                        Text(
-                            text = "Rerata: ${"%.1f".format(average)}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        !hasAnyScore -> MaterialTheme.colorScheme.surfaceVariant
+                        isUnderKkm -> ext.alertRed
+                        else -> MaterialTheme.colorScheme.primary
                     }
+                ) {
+                    Text(
+                        text = if (hasAnyScore) GradingEngine.formatScore(average, displayScale) else "Belum",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = when {
+                            !hasAnyScore -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isUnderKkm -> Color.White
+                            else -> MaterialTheme.colorScheme.onPrimary
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Assessment Columns Horizontal Carousel
             if (assessments.isEmpty()) {
                 Text(
                     text = "Belum ada penilaian dibuat",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // FlowRow prevents awkward horizontal scrolling on mobile phones
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    scoresList.forEach { (assessment, score) ->
-                        val scVal = score ?: 0.0
-                        val isScored = score != null
-                        val isScoreUnder = isScored && scVal < assessment.kkm
+                    assessments.forEach { assessment ->
+                        val convertedScore = studentAggregation.assessmentScores[assessment.id]
+                        val isScored = convertedScore != null
+                        val kkmConverted = GradingEngine.convertKkm(
+                            assessment.kkm,
+                            assessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 },
+                            displayScale
+                        )
+                        val isScoreUnder = isScored && convertedScore < kkmConverted
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = when {
-                                !isScored -> SurfaceElevated
-                                isScoreUnder -> RedError
-                                else -> GreenSuccessContainer
+                                !isScored -> MaterialTheme.colorScheme.surfaceVariant
+                                isScoreUnder -> ext.alertRedContainer
+                                else -> MaterialTheme.colorScheme.primaryContainer
                             },
-                            border = if (isScoreUnder) null else androidx.compose.foundation.BorderStroke(0.5.dp, OutlineLight)
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (isScoreUnder) ext.alertRed.copy(alpha = 0.35f) else ext.softDivider
+                            )
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = if (assessment.title.length > 10) assessment.title.take(9) + ".." else assessment.title,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isScoreUnder) Color.White else OnSurfaceLight
+                                    text = if (assessment.title.length > 14) assessment.title.take(13) + "…" else assessment.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        !isScored -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        isScoreUnder -> ext.onAlertRedContainer
+                                        else -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    maxLines = 1
                                 )
                                 Text(
-                                    text = if (isScored) "${scVal.toInt()}" else "-",
-                                    fontSize = 13.sp,
+                                    text = GradingEngine.formatScore(convertedScore, displayScale),
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = when {
                                         !isScored -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        isScoreUnder -> Color.White
-                                        else -> GreenSuccess
-                                    }
+                                        isScoreUnder -> ext.alertRed
+                                        else -> MaterialTheme.colorScheme.primary
+                                    },
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -469,18 +663,11 @@ private fun StudentRecapCard(
                 }
             }
 
-            if (belowKkmItems.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = RedError, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "${belowKkmItems.size} Penilaian di bawah KKM (Perlu Remedial)",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RedError
-                    )
-                }
+            if (studentAggregation.belowKkmCount > 0) {
+                LishStatusBadge(
+                    text = "${studentAggregation.belowKkmCount} penilaian di bawah KKM",
+                    tone = LishBadgeTone.ALERT
+                )
             }
         }
     }

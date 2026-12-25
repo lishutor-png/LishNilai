@@ -3,12 +3,21 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.db.AppDao
-import com.example.data.db.AppDatabase
-import com.example.data.model.*
+import com.example.data.local.AppDao
+import com.example.data.local.AppDatabase
+import com.example.data.model.Assessment
+import com.example.data.model.GroupMember
+import com.example.data.model.SchoolClass
+import com.example.data.model.Student
+import com.example.data.model.StudentGroup
+import com.example.data.model.StudentScore
+import com.example.data.repository.GradeRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +30,7 @@ class ExampleRobolectricTest {
 
     private lateinit var db: AppDatabase
     private lateinit var dao: AppDao
+    private lateinit var repository: GradeRepository
 
     @Before
     fun createDb() {
@@ -29,6 +39,7 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         dao = db.appDao()
+        repository = GradeRepository(dao)
     }
 
     @After
@@ -45,12 +56,16 @@ class ExampleRobolectricTest {
 
     @Test
     fun `test class and student database lifecycle`() = runBlocking {
-        val testClass = SchoolClass(name = "XII RPL 1", subject = "Pemrograman Perangkat Bergerak", kkm = 75.0)
+        val testClass = SchoolClass(
+            name = "XII RPL 1",
+            subject = "Pemrograman Perangkat Bergerak",
+            defaultKkm = 75
+        )
         val classId = dao.insertClass(testClass)
         assertTrue(classId > 0)
 
-        val student1 = Student(name = "Ahmad Rifai", nis = "1001", classId = classId, groupName = "Kelompok 1")
-        val student2 = Student(name = "Budi Santoso", nis = "1002", classId = classId, groupName = "Kelompok 1")
+        val student1 = Student(name = "Ahmad Rifai", nis = "1001", classId = classId)
+        val student2 = Student(name = "Budi Santoso", nis = "1002", classId = classId)
         dao.insertStudents(listOf(student1, student2))
 
         val studentsInClass = dao.getStudentsByClassDirect(classId)
@@ -60,13 +75,19 @@ class ExampleRobolectricTest {
 
     @Test
     fun `test assessment and multi aspect grading calculation`() = runBlocking {
-        val testClass = SchoolClass(name = "XII TKJ 2", subject = "Administrasi Sistem Jaringan", kkm = 75.0)
+        val testClass = SchoolClass(
+            name = "XII TKJ 2",
+            subject = "Administrasi Sistem Jaringan",
+            defaultKkm = 75
+        )
         val classId = dao.insertClass(testClass)
 
         val assessment = Assessment(
             classId = classId,
             title = "Praktik Konfigurasi Debian Server",
-            type = AssessmentType.PROJECT,
+            category = "Proyek",
+            isGroupAssessment = true,
+            kkm = 75,
             aspectCount = 3,
             aspect1Name = "Persiapan & K3",
             aspect2Name = "Langkah Kerja & Konfigurasi",
@@ -74,96 +95,99 @@ class ExampleRobolectricTest {
             minScore = 1,
             maxScore = 5,
             targetMinScore = 60.0,
-            targetMaxScore = 100.0,
-            weight = 1.0
+            targetMaxScore = 100.0
         )
         val assessmentId = dao.insertAssessment(assessment)
 
-        val student = Student(name = "Citra Dewi", nis = "2001", classId = classId)
-        val studentId = dao.insertStudent(student)
-
-        // Raw scores: 5, 4, 5 (Sum = 14, minPossible = 3*1=3, maxPossible = 3*5=15)
-        // Ratio = (14 - 3) / (15 - 3) = 11 / 12 = 0.916667
-        // Final score = 60 + 0.916667 * (100 - 60) = 60 + 36.6667 = 96.67
-        val rawSum = 5 + 4 + 5
-        val minPossible = 3 * 1
-        val maxPossible = 3 * 5
-        val ratio = (rawSum - minPossible).toDouble() / (maxPossible - minPossible).toDouble()
-        val calculatedFinalScore = 60.0 + (ratio * (100.0 - 60.0))
-
-        val grade = Grade(
-            assessmentId = assessmentId,
-            studentId = studentId,
-            aspect1Score = 5,
-            aspect2Score = 4,
-            aspect3Score = 5,
-            finalScore = calculatedFinalScore,
-            notes = "Sangat bagus dan rapi"
+        val studentId = dao.insertStudent(
+            Student(name = "Citra Dewi", nis = "2001", classId = classId)
         )
-        dao.insertGrade(grade)
 
-        val savedGrade = dao.getGradeForStudent(assessmentId, studentId)
+        // Raw scores: 5, 4, 5 (Sum = 14, minPossible = 3, maxPossible = 15)
+        // Ratio = 11 / 12 = 0.916667 -> 60 + 36.6667 = 96.7 (rounded to 1 decimal)
+        val calculatedFinalScore = repository.calculateNormalizedScore(
+            aspectScores = listOf(5, 4, 5),
+            aspectCount = 3,
+            minScore = 1,
+            maxScore = 5,
+            targetMinScore = 60.0,
+            targetMaxScore = 100.0
+        )
+
+        dao.insertOrUpdateScore(
+            StudentScore(
+                assessmentId = assessmentId,
+                studentId = studentId,
+                aspect1Score = 5,
+                aspect2Score = 4,
+                aspect3Score = 5,
+                finalScore = calculatedFinalScore,
+                notes = "Sangat bagus dan rapi"
+            )
+        )
+
+        val savedGrade = dao.getScoreByAssessmentAndStudent(assessmentId, studentId)
         assertNotNull(savedGrade)
-        assertEquals(96.67, savedGrade!!.finalScore, 0.1)
-        assertTrue(savedGrade.finalScore >= testClass.kkm)
+        assertEquals(96.7, savedGrade!!.finalScore, 0.01)
+        assertTrue(savedGrade.finalScore >= testClass.defaultKkm)
     }
 
     @Test
     fun `test remedial detection for score below KKM`() {
-        val kkm = 75.0
-        val studentScore1 = 70.0
-        val studentScore2 = 82.5
-
-        val isRemedial1 = studentScore1 < kkm
-        val isRemedial2 = studentScore2 < kkm
-
-        assertTrue(isRemedial1)
-        assertFalse(isRemedial2)
+        val kkm = 75
+        assertTrue(70.0 < kkm)
+        assertFalse(82.5 < kkm)
     }
 
     @Test
     fun `test student group grouping and batch scoring logic`() = runBlocking {
-        val classId = dao.insertClass(SchoolClass(name = "X DKV 1", subject = "Dasar Desain Grafis", kkm = 75.0))
-        val group = StudentGroup(classId = classId, groupName = "Kelompok Alpha")
-        val groupId = dao.insertGroup(group)
+        val classId = dao.insertClass(
+            SchoolClass(name = "X DKV 1", subject = "Dasar Desain Grafis", defaultKkm = 75)
+        )
+        val groupId = dao.insertGroup(
+            StudentGroup(classId = classId, name = "Kelompok Alpha")
+        )
         assertTrue(groupId > 0)
 
-        val s1 = Student(name = "Deni", nis = "3001", classId = classId, groupName = "Kelompok Alpha")
-        val s2 = Student(name = "Eka", nis = "3002", classId = classId, groupName = "Kelompok Alpha")
-        val s1Id = dao.insertStudent(s1)
-        val s2Id = dao.insertStudent(s2)
+        val s1Id = dao.insertStudent(Student(name = "Deni", nis = "3001", classId = classId))
+        val s2Id = dao.insertStudent(Student(name = "Eka", nis = "3002", classId = classId))
 
-        val assessmentId = dao.insertAssessment(
-            Assessment(
-                classId = classId,
-                title = "Projek Desain Logo",
-                type = AssessmentType.PROJECT,
-                aspectCount = 2,
-                minScore = 1,
-                maxScore = 5,
-                targetMinScore = 65.0,
-                targetMaxScore = 95.0
+        dao.insertGroupMembers(
+            listOf(
+                GroupMember(groupId = groupId, studentId = s1Id),
+                GroupMember(groupId = groupId, studentId = s2Id)
             )
         )
 
-        // Batch apply score to both members of group
-        val groupScore = 90.0
-        dao.insertGrade(Grade(assessmentId = assessmentId, studentId = s1Id, finalScore = groupScore))
-        dao.insertGrade(Grade(assessmentId = assessmentId, studentId = s2Id, finalScore = groupScore))
+        val assessment = Assessment(
+            classId = classId,
+            title = "Projek Desain Logo",
+            category = "Proyek",
+            isGroupAssessment = true,
+            kkm = 75,
+            aspectCount = 2,
+            minScore = 1,
+            maxScore = 5,
+            targetMinScore = 65.0,
+            targetMaxScore = 95.0
+        )
+        val assessmentId = dao.insertAssessment(assessment)
 
-        val g1 = dao.getGradeForStudent(assessmentId, s1Id)
-        val g2 = dao.getGradeForStudent(assessmentId, s2Id)
-        assertEquals(90.0, g1?.finalScore ?: 0.0, 0.01)
-        assertEquals(90.0, g2?.finalScore ?: 0.0, 0.01)
-    }
+        repository.saveGroupScore(
+            assessment = assessment.copy(id = assessmentId),
+            groupId = groupId,
+            aspect1 = 4,
+            aspect2 = 4,
+            aspect3 = 0,
+            aspect4 = 0,
+            aspect5 = 0,
+            aspect6 = 0,
+            aspect7 = 0
+        )
 
-    @Test
-    fun `test default password admin28`() {
-        val defaultPassword = "admin28"
-        val correctInput = "admin28"
-        val wrongInput = "12345"
-        assertTrue(correctInput == defaultPassword)
-        assertTrue(wrongInput != defaultPassword)
+        val g1 = dao.getScoreByAssessmentAndStudent(assessmentId, s1Id)
+        val g2 = dao.getScoreByAssessmentAndStudent(assessmentId, s2Id)
+        assertEquals(87.5, g1?.finalScore ?: 0.0, 0.01)
+        assertEquals(87.5, g2?.finalScore ?: 0.0, 0.01)
     }
 }
-

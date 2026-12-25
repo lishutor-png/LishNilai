@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +25,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.model.*
+import com.example.data.repository.GradeRepository
+import com.example.domain.GradingEngine
 import com.example.ui.components.AssessmentDialog
 import com.example.ui.components.QuickScoreRangeDialog
 import com.example.ui.theme.*
@@ -38,7 +43,7 @@ enum class GradingFilter(val label: String) {
     REMEDIAL("Di Bawah KKM")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GradingScreen(
     viewModel: LishNilaiViewModel
@@ -48,48 +53,67 @@ fun GradingScreen(
     val students by viewModel.classStudents.collectAsState()
     val assessments by viewModel.classAssessments.collectAsState()
     val groups by viewModel.classGroups.collectAsState()
+    val allGroupMembers by viewModel.classAllGroupMembers.collectAsState()
     val selectedAssessment by viewModel.selectedAssessment.collectAsState()
     val currentScores by viewModel.currentScores.collectAsState()
+    val assessmentIndicators by viewModel.selectedAssessmentIndicators.collectAsState()
+    val currentIndicatorScores by viewModel.currentIndicatorScores.collectAsState()
+    val currentGroupScores by viewModel.currentGroupScores.collectAsState()
+    val displayScale by viewModel.displayScale.collectAsState()
 
     var showEditAssessmentDialog by remember { mutableStateOf(false) }
     var showNewAssessmentDialog by remember { mutableStateOf(false) }
     var showScoreRangeDialog by remember { mutableStateOf(false) }
+    var editInitialIndicators by remember { mutableStateOf<List<AssessmentIndicator>>(emptyList()) }
 
-    // State for Individual Grading Modal Sheet
-    var gradingStudentIndex by remember { mutableStateOf<Int?>(null) }
+    // State for Individual Grading Modal Sheet (track by studentId to avoid index drift on UNGRADED filter!)
+    var gradingStudentId by remember { mutableStateOf<Long?>(null) }
 
     // State for Group Grading Modal Sheet
     var gradingGroup by remember { mutableStateOf<StudentGroup?>(null) }
-    var groupMembersMap by remember { mutableStateOf<Map<Long, List<Student>>>(emptyMap()) }
+
+    // For COMBINED mode, let teacher toggle quickly between Group and Individual views
+    var combinedSubTab by remember { mutableStateOf("GROUP") }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(GradingFilter.ALL) }
 
-    // Map scores by studentId
+    // Map scores by studentId and groupId
     val scoresByStudent = remember(currentScores) {
         currentScores.associateBy { it.studentId }
     }
+    val groupScoresByGroupId = remember(currentGroupScores) {
+        currentGroupScores.associateBy { it.groupId }
+    }
+    val activeIndicators = remember(assessmentIndicators) {
+        assessmentIndicators.filter { it.isActive }.sortedBy { it.sortOrder }
+    }
 
-    // Load group members
-    LaunchedEffect(groups, students) {
-        val map = mutableMapOf<Long, List<Student>>()
+    // Reactive group members map synced directly with Room Flow
+    val groupMembersMap = remember(groups, students, allGroupMembers) {
         val studentMap = students.associateBy { it.id }
-        groups.forEach { g ->
-            val members = viewModel.getGroupMembers(g.id)
-            map[g.id] = members.mapNotNull { studentMap[it.studentId] }
+        val membersByGroup = allGroupMembers.groupBy { it.groupId }
+        groups.associate { g ->
+            g.id to (membersByGroup[g.id].orEmpty()
+                .distinctBy { it.studentId }
+                .mapNotNull { studentMap[it.studentId] }
+                .sortedBy { it.name })
         }
-        groupMembersMap = map
     }
 
     val activeAssessment = selectedAssessment ?: assessments.firstOrNull()
 
+    val ext = LishThemeTokens.colors
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             if (selectedClass != null) {
                 ExtendedFloatingActionButton(
                     onClick = { showNewAssessmentDialog = true },
-                    containerColor = TealPrimary,
-                    contentColor = Color.White,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(16.dp),
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = { Text("Penilaian Baru", fontWeight = FontWeight.Bold) },
                     modifier = Modifier.testTag("create_assessment_fab")
@@ -104,15 +128,14 @@ fun GradingScreen(
         ) {
             // === TOP: Assessment Selector Tabs ===
             Surface(
-                color = SurfaceElevated,
-                tonalElevation = 2.dp
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 1.dp
             ) {
-                Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                Column(modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
                     Text(
-                        text = "PILIH PENILAIAN / MATERI:",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "${selectedClass?.name ?: "Kelas"} • ${selectedClass?.subject ?: "Mata Pelajaran"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                     )
 
@@ -140,7 +163,7 @@ fun GradingScreen(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Surface(
                                                     shape = CircleShape,
-                                                    color = if (isSelected) IndigoSecondary else IndigoSecondaryContainer,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                                                     modifier = Modifier.size(8.dp)
                                                 ) {}
                                             }
@@ -163,8 +186,9 @@ fun GradingScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceCardLight),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, ext.softDivider),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -175,14 +199,13 @@ fun GradingScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = activeAssessment.title,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = OnSurfaceLight
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (activeAssessment.topic.isNotBlank()) {
                                     Text(
                                         text = "Topik: ${activeAssessment.topic}",
-                                        fontSize = 12.sp,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -190,82 +213,86 @@ fun GradingScreen(
 
                             IconButton(
                                 onClick = { showEditAssessmentDialog = true },
-                                modifier = Modifier.testTag("edit_assessment_button")
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("edit_assessment_button")
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit Penilaian", tint = TealPrimary)
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Penilaian", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        // Badges Row
-                        Row(
+                        // Badges Row (FlowRow prevents clipping on narrow phones)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val modeLabel = when (activeAssessment.scoringMode) {
+                                GradingEngine.MODE_GROUP_ONLY -> "Kelompok"
+                                GradingEngine.MODE_COMBINED -> "Gabungan"
+                                else -> if (activeAssessment.isGroupAssessment) "Kelompok" else "Individu"
+                            }
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (activeAssessment.isGroupAssessment) IndigoSecondaryContainer else TealPrimaryContainer
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
                             ) {
                                 Text(
-                                    text = if (activeAssessment.isGroupAssessment) "👥 Mode Kelompok" else "👤 Mode Individu",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (activeAssessment.isGroupAssessment) OnIndigoSecondaryContainer else OnTealPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    text = "Mode $modeLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 )
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = SurfaceElevated
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Text(
-                                    text = "${activeAssessment.aspectCount} Aspek • Bobot ${activeAssessment.weightType}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    text = "${activeAssessment.aspectCount} Aspek • ${activeAssessment.weightType}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 )
                             }
 
-                            // Score Range Badge (Clickable to change range quickly)
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = TealPrimaryContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { showScoreRangeDialog = true }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 ) {
                                     Text(
-                                        text = "🎯 Rentang: ${activeAssessment.targetMinScore.toInt()} - ${activeAssessment.targetMaxScore.toInt()}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = OnTealPrimaryContainer
+                                        text = "Rentang ${activeAssessment.targetMinScore.toInt()}–${activeAssessment.targetMaxScore.toInt()}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(
                                         Icons.Default.Edit,
                                         contentDescription = "Ubah Rentang",
-                                        tint = TealPrimary,
-                                        modifier = Modifier.size(12.dp)
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
                                     )
                                 }
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = AmberTertiaryContainer
+                                shape = RoundedCornerShape(8.dp),
+                                color = ext.goldContainer
                             ) {
                                 Text(
-                                    text = "KKM: ${activeAssessment.kkm}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = OnAmberTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    text = "KKM ${activeAssessment.kkm}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.onGoldContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -288,8 +315,45 @@ fun GradingScreen(
                     singleLine = true
                 )
 
-                // Mode Rendering: Group vs Individual
-                if (activeAssessment.isGroupAssessment) {
+                // Mode Rendering: Individual / Group / Combined
+                val effectiveMode = activeAssessment.scoringMode.ifBlank {
+                    if (activeAssessment.isGroupAssessment) GradingEngine.MODE_GROUP_ONLY else GradingEngine.MODE_INDIVIDUAL_ONLY
+                }
+                if (effectiveMode == GradingEngine.MODE_COMBINED) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = combinedSubTab == "GROUP",
+                            onClick = { combinedSubTab = "GROUP" },
+                            label = {
+                                Text(
+                                    "Nilai Kelompok (${activeAssessment.groupWeight.toInt()}%)",
+                                    fontSize = 12.sp
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = combinedSubTab == "INDIVIDUAL",
+                            onClick = { combinedSubTab = "INDIVIDUAL" },
+                            label = {
+                                Text(
+                                    "Nilai Individu (${activeAssessment.individualWeight.toInt()}%)",
+                                    fontSize = 12.sp
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                val showGroupView = effectiveMode == GradingEngine.MODE_GROUP_ONLY ||
+                    (effectiveMode == GradingEngine.MODE_COMBINED && combinedSubTab == "GROUP")
+
+                if (showGroupView) {
                     // === GROUP SCORING VIEW ===
                     val filteredGroups = remember(groups, searchQuery) {
                         if (searchQuery.isBlank()) groups
@@ -326,10 +390,12 @@ fun GradingScreen(
                                     group = group,
                                     members = members,
                                     assessment = activeAssessment,
+                                    groupScore = groupScoresByGroupId[group.id],
                                     scoresByStudent = scoresByStudent,
+                                    displayScale = displayScale,
                                     onGradeGroupClick = { gradingGroup = group },
                                     onBonusScoreChange = { student, bonus ->
-                                        viewModel.updateStudentBonus(activeAssessment, student.id, bonus)
+                                        viewModel.updateStudentBonus(activeAssessment, student.id, bonus.toDouble())
                                     }
                                 )
                             }
@@ -337,10 +403,20 @@ fun GradingScreen(
                     }
                 } else {
                     // === INDIVIDUAL SCORING VIEW ===
+                    val assessmentScale = activeAssessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }
+                    val kkmConverted = GradingEngine.convertKkm(activeAssessment.kkm, assessmentScale, displayScale)
                     val totalCount = students.size
                     val gradedCount = students.count { scoresByStudent.containsKey(it.id) }
-                    val passedCount = students.count { (scoresByStudent[it.id]?.finalScore ?: 0.0) >= activeAssessment.kkm }
-                    val remedialCount = students.count { scoresByStudent.containsKey(it.id) && (scoresByStudent[it.id]?.finalScore ?: 0.0) < activeAssessment.kkm }
+                    val passedCount = students.count { s ->
+                        val sc = scoresByStudent[s.id] ?: return@count false
+                        val scScale = sc.resultScaleSnapshot.ifBlank { assessmentScale }
+                        GradingEngine.convertScore(sc.finalScore, scScale, displayScale) >= kkmConverted
+                    }
+                    val remedialCount = students.count { s ->
+                        val sc = scoresByStudent[s.id] ?: return@count false
+                        val scScale = sc.resultScaleSnapshot.ifBlank { assessmentScale }
+                        GradingEngine.convertScore(sc.finalScore, scScale, displayScale) < kkmConverted
+                    }
                     val ungradedCount = (totalCount - gradedCount).coerceAtLeast(0)
 
                     // Grading Progress Bar
@@ -352,66 +428,74 @@ fun GradingScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Progres: $gradedCount/$totalCount Siswa Dinilai (${(progressRatio * 100).toInt()}%)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TealPrimary
+                                text = "Progres: $gradedCount/$totalCount Siswa (${(progressRatio * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
                             if (ungradedCount > 0) {
                                 Text(
                                     text = "$ungradedCount Belum Dinilai",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = RedError
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
                                 Text(
-                                    text = "Semua Selesai ✓",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = GreenSuccess
+                                    text = "Semua Selesai",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.onGoldContainer
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         LinearProgressIndicator(
                             progress = { progressRatio },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = if (progressRatio >= 1.0f) GreenSuccess else TealPrimary,
-                            trackColor = OutlineLight
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = if (progressRatio >= 1.0f) ext.goldAccent else MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     }
 
-                    // Quick Filter Chips Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    // Quick Filter Chips (LazyRow so chips never overflow on small phones)
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(
-                            selected = selectedFilter == GradingFilter.ALL,
-                            onClick = { selectedFilter = GradingFilter.ALL },
-                            label = { Text("Semua ($totalCount)", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == GradingFilter.UNGRADED,
-                            onClick = { selectedFilter = GradingFilter.UNGRADED },
-                            label = { Text("Belum ($ungradedCount)", fontSize = 11.sp, fontWeight = if (ungradedCount > 0) FontWeight.Bold else FontWeight.Normal) }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == GradingFilter.PASSED,
-                            onClick = { selectedFilter = GradingFilter.PASSED },
-                            label = { Text("Tuntas ($passedCount)", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = selectedFilter == GradingFilter.REMEDIAL,
-                            onClick = { selectedFilter = GradingFilter.REMEDIAL },
-                            label = { Text("Remedial ($remedialCount)", fontSize = 11.sp, color = if (remedialCount > 0) RedError else Color.Unspecified) }
-                        )
+                        item {
+                            FilterChip(
+                                selected = selectedFilter == GradingFilter.ALL,
+                                onClick = { selectedFilter = GradingFilter.ALL },
+                                label = { Text("Semua ($totalCount)", fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedFilter == GradingFilter.UNGRADED,
+                                onClick = { selectedFilter = GradingFilter.UNGRADED },
+                                label = { Text("Belum ($ungradedCount)", fontWeight = if (ungradedCount > 0) FontWeight.Bold else FontWeight.Normal) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedFilter == GradingFilter.PASSED,
+                                onClick = { selectedFilter = GradingFilter.PASSED },
+                                label = { Text("Tuntas ($passedCount)") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = selectedFilter == GradingFilter.REMEDIAL,
+                                onClick = { selectedFilter = GradingFilter.REMEDIAL },
+                                label = { Text("Remedial ($remedialCount)", color = if (remedialCount > 0) ext.alertRed else Color.Unspecified) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
                     }
 
                     val filteredStudents = remember(students, searchQuery, selectedFilter, scoresByStudent, activeAssessment) {
@@ -453,14 +537,14 @@ fun GradingScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp)
                         ) {
-                            items(filteredStudents.size) { index ->
-                                val student = filteredStudents[index]
+                            items(filteredStudents, key = { it.id }) { student ->
                                 val score = scoresByStudent[student.id]
                                 StudentScoringCard(
                                     student = student,
                                     assessment = activeAssessment,
                                     score = score,
-                                    onClick = { gradingStudentIndex = index }
+                                    displayScale = displayScale,
+                                    onClick = { gradingStudentId = student.id }
                                 )
                             }
                         }
@@ -474,18 +558,20 @@ fun GradingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.PostAdd, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(54.dp))
+                        Icon(Icons.Default.PostAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(54.dp))
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text("Belum Ada Penilaian", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Belum Ada Penilaian", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                         Text(
                             "Silakan buat penilaian baru terlebih dahulu untuk mulai menilai.",
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = { showNewAssessmentDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Buat Penilaian Sekarang")
                         }
@@ -495,107 +581,130 @@ fun GradingScreen(
         }
     }
 
-    // === MODAL DIALOG: INDIVIDUAL FAST CHIPS SCORING WITH NEXT/PREV & QUICK PRESETS ===
-    if (gradingStudentIndex != null && activeAssessment != null) {
-        val filteredList = remember(students, searchQuery, selectedFilter, scoresByStudent, activeAssessment) {
+    // === MODAL DIALOG: INDIVIDUAL DYNAMIC INDICATOR SCORING ===
+    if (gradingStudentId != null && activeAssessment != null) {
+        val assessmentScale = activeAssessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }
+        val kkmConverted = GradingEngine.convertKkm(activeAssessment.kkm, assessmentScale, displayScale)
+        val filteredList = remember(students, searchQuery, selectedFilter, scoresByStudent, activeAssessment, displayScale) {
             students.filter { student ->
                 val matchesSearch = if (searchQuery.isBlank()) true
                 else student.name.contains(searchQuery, ignoreCase = true) || student.nis.contains(searchQuery)
 
-                val hasScore = scoresByStudent.containsKey(student.id)
-                val scoreVal = scoresByStudent[student.id]?.finalScore ?: 0.0
+                val sc = scoresByStudent[student.id]
+                val hasScore = sc != null
+                val scoreVal = sc?.let {
+                    GradingEngine.convertScore(it.finalScore, it.resultScaleSnapshot.ifBlank { assessmentScale }, displayScale)
+                } ?: 0.0
 
                 val matchesFilter = when (selectedFilter) {
                     GradingFilter.ALL -> true
                     GradingFilter.UNGRADED -> !hasScore
-                    GradingFilter.PASSED -> hasScore && scoreVal >= activeAssessment.kkm
-                    GradingFilter.REMEDIAL -> hasScore && scoreVal < activeAssessment.kkm
+                    GradingFilter.PASSED -> hasScore && scoreVal >= kkmConverted
+                    GradingFilter.REMEDIAL -> hasScore && scoreVal < kkmConverted
                 }
                 matchesSearch && matchesFilter
             }
         }
 
-        val currentIndex = gradingStudentIndex!!.coerceIn(0, (filteredList.size - 1).coerceAtLeast(0))
-        if (currentIndex in filteredList.indices) {
-            val student = filteredList[currentIndex]
+        val currentIndex = filteredList.indexOfFirst { it.id == gradingStudentId }
+        val student = if (currentIndex >= 0) filteredList[currentIndex] else students.find { it.id == gradingStudentId }
+        if (student != null) {
             val existingScore = scoresByStudent[student.id]
+            val studentSavedIndicatorScores = remember(currentIndicatorScores, student.id) {
+                currentIndicatorScores.filter { it.studentId == student.id }.associate { it.indicatorId to it.scoreValue }
+            }
+            var ensuredIndicators by remember(activeAssessment.id, activeIndicators) {
+                mutableStateOf(activeIndicators)
+            }
+            LaunchedEffect(activeAssessment.id) {
+                if (ensuredIndicators.isEmpty()) {
+                    ensuredIndicators = viewModel.getIndicatorsForAssessmentDirect(activeAssessment)
+                }
+            }
+
+            val prevId = if (currentIndex > 0) filteredList[currentIndex - 1].id else null
+            val nextId = if (currentIndex >= 0 && currentIndex < filteredList.lastIndex) filteredList[currentIndex + 1].id else null
 
             IndividualScoreDialog(
                 student = student,
                 assessment = activeAssessment,
+                indicators = ensuredIndicators,
                 initialScore = existingScore,
-                studentIndex = currentIndex,
-                totalStudents = filteredList.size,
-                onPrevStudent = if (currentIndex > 0) {
-                    { gradingStudentIndex = currentIndex - 1 }
-                } else null,
-                onNextStudent = if (currentIndex < filteredList.size - 1) {
-                    { gradingStudentIndex = currentIndex + 1 }
-                } else null,
-                onDismiss = { gradingStudentIndex = null },
-                onSave = { a1, a2, a3, a4, a5, a6, a7, bonus, notes ->
-                    viewModel.saveStudentScore(
+                initialIndicatorScores = studentSavedIndicatorScores,
+                studentIndex = if (currentIndex >= 0) currentIndex else 0,
+                totalStudents = filteredList.size.coerceAtLeast(1),
+                onPrevStudent = prevId?.let { id -> { gradingStudentId = id } },
+                onNextStudent = nextId?.let { id -> { gradingStudentId = id } },
+                onDismiss = { gradingStudentId = null },
+                onSave = { indScores, bonus, bonusUnit, notes ->
+                    viewModel.saveStudentDynamicScore(
                         assessment = activeAssessment,
                         studentId = student.id,
-                        aspect1 = a1,
-                        aspect2 = a2,
-                        aspect3 = a3,
-                        aspect4 = a4,
-                        aspect5 = a5,
-                        aspect6 = a6,
-                        aspect7 = a7,
-                        bonusScore = bonus,
+                        indicators = ensuredIndicators,
+                        indicatorScores = indScores,
+                        bonusValue = bonus,
+                        bonusScale = bonusUnit,
                         notes = notes
                     )
-                    gradingStudentIndex = null
+                    gradingStudentId = null
                 },
-                onSaveAndNext = if (currentIndex < filteredList.size - 1) {
-                    { a1, a2, a3, a4, a5, a6, a7, bonus, notes ->
-                        viewModel.saveStudentScore(
+                onSaveAndNext = nextId?.let { targetNextId ->
+                    { indScores, bonus, bonusUnit, notes ->
+                        viewModel.saveStudentDynamicScore(
                             assessment = activeAssessment,
                             studentId = student.id,
-                            aspect1 = a1,
-                            aspect2 = a2,
-                            aspect3 = a3,
-                            aspect4 = a4,
-                            aspect5 = a5,
-                            aspect6 = a6,
-                            aspect7 = a7,
-                            bonusScore = bonus,
+                            indicators = ensuredIndicators,
+                            indicatorScores = indScores,
+                            bonusValue = bonus,
+                            bonusScale = bonusUnit,
                             notes = notes
                         )
-                        gradingStudentIndex = currentIndex + 1
+                        gradingStudentId = targetNextId
                     }
-                } else null
+                }
             )
         } else {
-            gradingStudentIndex = null
+            gradingStudentId = null
         }
     }
 
-    // === MODAL DIALOG: GROUP UNIFIED SCORING ===
+    // === MODAL DIALOG: GROUP PERSISTENT DYNAMIC SCORING ===
     if (gradingGroup != null && activeAssessment != null) {
         val group = gradingGroup!!
         val members = groupMembersMap[group.id] ?: emptyList()
+        var ensuredIndicators by remember(activeAssessment.id, activeIndicators) {
+            mutableStateOf(activeIndicators)
+        }
+        var existingGroupScore by remember(activeAssessment.id, group.id) {
+            mutableStateOf(groupScoresByGroupId[group.id])
+        }
+        LaunchedEffect(activeAssessment.id, group.id) {
+            if (ensuredIndicators.isEmpty()) {
+                ensuredIndicators = viewModel.getIndicatorsForAssessmentDirect(activeAssessment)
+            }
+            existingGroupScore = viewModel.getGroupScoreDirect(activeAssessment.id, group.id)
+        }
 
         GroupScoreDialog(
             group = group,
             members = members,
             assessment = activeAssessment,
+            indicators = ensuredIndicators,
+            initialGroupScore = existingGroupScore,
             onDismiss = { gradingGroup = null },
-            onSaveGroup = { a1, a2, a3, a4, a5, a6, a7, notes ->
-                viewModel.saveGroupScore(
+            onSaveGroup = { indScores, groupBonus, bonusUnit, notes, applyToMembers, overwriteScores, overwriteNotes ->
+                viewModel.saveGroupDynamicScore(
                     assessment = activeAssessment,
                     groupId = group.id,
                     groupName = group.name,
-                    aspect1 = a1,
-                    aspect2 = a2,
-                    aspect3 = a3,
-                    aspect4 = a4,
-                    aspect5 = a5,
-                    aspect6 = a6,
-                    aspect7 = a7,
-                    groupNotes = notes
+                    indicators = ensuredIndicators,
+                    indicatorScores = indScores,
+                    groupBonusValue = groupBonus,
+                    bonusScale = bonusUnit,
+                    groupNotes = notes,
+                    applyToMembers = applyToMembers,
+                    overwriteExistingIndividualScores = overwriteScores,
+                    overwriteExistingNotes = overwriteNotes
                 )
                 gradingGroup = null
             }
@@ -604,12 +713,16 @@ fun GradingScreen(
 
     // Edit Assessment Dialog
     if (showEditAssessmentDialog && activeAssessment != null && selectedClass != null) {
+        LaunchedEffect(activeAssessment.id) {
+            editInitialIndicators = viewModel.getIndicatorsForAssessmentDirect(activeAssessment)
+        }
         AssessmentDialog(
             classId = selectedClass!!.id,
             initialAssessment = activeAssessment,
+            initialIndicators = if (editInitialIndicators.isNotEmpty()) editInitialIndicators else activeIndicators,
             onDismiss = { showEditAssessmentDialog = false },
-            onConfirm = { updated ->
-                viewModel.saveAssessment(updated, isNew = false)
+            onConfirmWithIndicators = { updated, indicators ->
+                viewModel.saveAssessmentWithIndicators(updated, indicators, isNew = false)
                 showEditAssessmentDialog = false
             }
         )
@@ -620,8 +733,8 @@ fun GradingScreen(
         AssessmentDialog(
             classId = selectedClass!!.id,
             onDismiss = { showNewAssessmentDialog = false },
-            onConfirm = { newAssessment ->
-                viewModel.saveAssessment(newAssessment, isNew = true)
+            onConfirmWithIndicators = { newAssessment, indicators ->
+                viewModel.saveAssessmentWithIndicators(newAssessment, indicators, isNew = true)
                 showNewAssessmentDialog = false
             }
         )
@@ -646,12 +759,18 @@ private fun StudentScoringCard(
     student: Student,
     assessment: Assessment,
     score: StudentScore?,
+    displayScale: String = GradingEngine.SCALE_0_100,
     onClick: () -> Unit
 ) {
     val isGraded = score != null
-    val finalScore = score?.finalScore ?: 0.0
-    val isUnderKkm = isGraded && finalScore < assessment.kkm
+    val assessmentScale = assessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }
+    val convertedScore = score?.let {
+        GradingEngine.convertScore(it.finalScore, it.resultScaleSnapshot.ifBlank { assessmentScale }, displayScale)
+    }
+    val kkmConverted = GradingEngine.convertKkm(assessment.kkm, assessmentScale, displayScale)
+    val isUnderKkm = convertedScore != null && convertedScore < kkmConverted
 
+    val ext = LishThemeTokens.colors
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -659,11 +778,11 @@ private fun StudentScoringCard(
             .testTag("student_scoring_card_${student.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isUnderKkm) RedErrorContainer else SurfaceCardLight
+            containerColor = if (isUnderKkm) ext.alertRedContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface
         ),
-        border = androidx.compose.foundation.BorderStroke(
+        border = BorderStroke(
             1.dp,
-            if (isUnderKkm) RedErrorBorder else OutlineLight.copy(alpha = 0.6f)
+            if (isUnderKkm) ext.alertRed.copy(alpha = 0.3f) else ext.softDivider
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -678,18 +797,21 @@ private fun StudentScoringCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                // Avatar circle
                 Box(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(if (student.gender == "P") Color(0xFFFCE7F3) else IndigoSecondaryContainer),
+                        .background(
+                            if (student.gender == "P") MaterialTheme.colorScheme.tertiaryContainer
+                            else MaterialTheme.colorScheme.primaryContainer
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = student.name.take(1).uppercase(),
                         fontWeight = FontWeight.Bold,
-                        color = if (student.gender == "P") Color(0xFF9D174D) else OnIndigoSecondaryContainer,
+                        color = if (student.gender == "P") MaterialTheme.colorScheme.onTertiaryContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
                         fontSize = 16.sp
                     )
                 }
@@ -699,39 +821,37 @@ private fun StudentScoringCard(
                 Column {
                     Text(
                         text = student.name,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = OnSurfaceLight
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (student.nis.isNotBlank()) {
-                            Text("NIS: ${student.nis}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("NIS ${student.nis}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("• (${student.gender})", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("(${student.gender})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            // Score Badge
-            if (isGraded) {
+            if (isGraded && convertedScore != null) {
                 Column(horizontalAlignment = Alignment.End) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isUnderKkm) RedError else GreenSuccess
+                        color = if (isUnderKkm) ext.alertRed else MaterialTheme.colorScheme.primary
                     ) {
                         Text(
-                            text = "${finalScore.toInt()}",
+                            text = GradingEngine.formatScore(convertedScore, displayScale),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
+                            color = if (isUnderKkm) Color.White else MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
                     if (isUnderKkm) {
                         Text(
-                            text = "Di Bawah KKM (${assessment.kkm})",
+                            text = "Di Bawah KKM (${GradingEngine.formatScore(kkmConverted, displayScale)})",
                             fontSize = 10.sp,
-                            color = RedError,
+                            color = ext.alertRed,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 2.dp)
                         )
@@ -739,7 +859,7 @@ private fun StudentScoringCard(
                         Text(
                             text = "Tuntas",
                             fontSize = 10.sp,
-                            color = GreenSuccess,
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 2.dp)
                         )
@@ -766,18 +886,21 @@ private fun GroupScoringCard(
     group: StudentGroup,
     members: List<Student>,
     assessment: Assessment,
+    groupScore: GroupScore?,
     scoresByStudent: Map<Long, StudentScore>,
+    displayScale: String = GradingEngine.SCALE_0_100,
     onGradeGroupClick: () -> Unit,
     onBonusScoreChange: (Student, Int) -> Unit
 ) {
+    val ext = LishThemeTokens.colors
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceCardLight),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, ext.softDivider),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Group Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -786,39 +909,42 @@ private fun GroupScoringCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = group.name,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = IndigoSecondary
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "${members.size} Anggota Tim",
-                        fontSize = 12.sp,
+                        text = "${members.size} Anggota" + if (groupScore != null) {
+                            val gConv = GradingEngine.convertScore(groupScore.finalScore, assessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }, displayScale)
+                            " • Skor: ${GradingEngine.formatScore(gConv, displayScale)}"
+                        } else "",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 Button(
                     onClick = onGradeGroupClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = IndigoSecondary),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("grade_group_button_${group.id}")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("grade_group_button_${group.id}")
                 ) {
                     Icon(Icons.Default.Group, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Nilai 1 Kelompok", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(if (groupScore != null) "Edit" else "Nilai", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Divider()
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = ext.softDivider.copy(alpha = 0.7f))
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Anggota & Nilai Tambahan Individu:",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = OnSurfaceLight
+                text = "Anggota & Bonus Individu:",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -829,60 +955,66 @@ private fun GroupScoringCard(
                 val finalScore = score?.finalScore ?: 0.0
                 val isUnderKkm = score != null && finalScore < assessment.kkm
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
                         .background(
-                            color = if (isUnderKkm) RedErrorContainer.copy(alpha = 0.4f) else SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp)
+                            color = if (isUnderKkm) ext.alertRedContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp)
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             text = student.name,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = OnSurfaceLight
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
                         if (score != null) {
                             Text(
-                                text = "Nilai Akhir: ${finalScore.toInt()} (Bonus: +$currentBonus)",
-                                fontSize = 11.sp,
-                                color = if (isUnderKkm) RedError else GreenSuccess,
-                                fontWeight = FontWeight.Bold
+                                text = "Akhir: ${finalScore.toInt()} (+$currentBonus)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isUnderKkm) ext.alertRed else MaterialTheme.colorScheme.primary
                             )
                         } else {
-                            Text("Belum dinilai", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Belum dinilai", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
-                    // Bonus Score Adjustment Buttons
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Bonus:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Bonus:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                         listOf(0, 5, 10, 15).forEach { bonusVal ->
                             val isSelected = currentBonus == bonusVal
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (isSelected) AmberTertiary else SurfaceCardLight,
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) ext.goldAccent else MaterialTheme.colorScheme.surface,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onBonusScoreChange(student, bonusVal) }
-                                    .border(0.5.dp, if (isSelected) AmberTertiary else OutlineLight, RoundedCornerShape(6.dp))
+                                    .border(
+                                        0.8.dp,
+                                        if (isSelected) ext.goldAccent else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(8.dp)
+                                    )
                             ) {
                                 Text(
                                     text = if (bonusVal == 0) "0" else "+$bonusVal",
                                     fontSize = 11.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) Color.White else OnSurfaceLight,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = if (isSelected) Color(0xFF000D37) else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
                         }
@@ -893,105 +1025,134 @@ private fun GroupScoringCard(
     }
 }
 
-// === MODAL: INDIVIDUAL SCORING WITH 1-7 ASPECTS VIA CHIP SELECTOR (NO TYPING NEEDED) ===
+// === MODAL: INDIVIDUAL DYNAMIC INDICATOR SCORING ===
 @Composable
 private fun IndividualScoreDialog(
     student: Student,
     assessment: Assessment,
+    indicators: List<AssessmentIndicator>,
     initialScore: StudentScore?,
+    initialIndicatorScores: Map<Long, Double?>,
     studentIndex: Int = 0,
     totalStudents: Int = 1,
     onPrevStudent: (() -> Unit)? = null,
     onNextStudent: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onSave: (a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int, bonus: Int, notes: String) -> Unit,
-    onSaveAndNext: ((a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int, bonus: Int, notes: String) -> Unit)? = null
+    onSave: (indicatorScores: Map<Long, Double?>, bonus: Double, bonusScale: String, notes: String) -> Unit,
+    onSaveAndNext: ((indicatorScores: Map<Long, Double?>, bonus: Double, bonusScale: String, notes: String) -> Unit)? = null
 ) {
-    val defaultVal = assessment.minScore
-    var a1 by remember(student.id) { mutableStateOf(initialScore?.aspect1Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a2 by remember(student.id) { mutableStateOf(initialScore?.aspect2Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a3 by remember(student.id) { mutableStateOf(initialScore?.aspect3Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a4 by remember(student.id) { mutableStateOf(initialScore?.aspect4Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a5 by remember(student.id) { mutableStateOf(initialScore?.aspect5Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a6 by remember(student.id) { mutableStateOf(initialScore?.aspect6Score?.takeIf { it > 0 } ?: defaultVal) }
-    var a7 by remember(student.id) { mutableStateOf(initialScore?.aspect7Score?.takeIf { it > 0 } ?: defaultVal) }
-    var bonus by remember(student.id) { mutableStateOf(initialScore?.bonusScore ?: 0) }
-    var notes by remember(student.id) { mutableStateOf(initialScore?.notes ?: "") }
+    val activeIndicators = remember(indicators) { indicators.filter { it.isActive }.sortedBy { it.sortOrder } }
+    val assessmentScale = assessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }
+    val assessmentInputMethod = assessment.inputMethod.ifBlank { GradingEngine.INPUT_SCALE_1_5 }
 
-    val aspectNames = listOf(
-        assessment.aspect1Name,
-        assessment.aspect2Name,
-        assessment.aspect3Name,
-        assessment.aspect4Name,
-        assessment.aspect5Name,
-        assessment.aspect6Name,
-        assessment.aspect7Name
-    )
-
-    // Calculate real-time preview of 0-100 score based on targetMinScore and targetMaxScore
-    val aspectScores = listOf(a1, a2, a3, a4, a5, a6, a7).take(assessment.aspectCount)
-    val rawSum = aspectScores.sum()
-    val minPossible = assessment.aspectCount * assessment.minScore
-    val maxPossible = assessment.aspectCount * assessment.maxScore
-    val baseScore = if (maxPossible == minPossible) {
-        assessment.targetMaxScore
-    } else {
-        val ratio = ((rawSum - minPossible).toDouble() / (maxPossible - minPossible).toDouble()).coerceIn(0.0, 1.0)
-        assessment.targetMinScore + ratio * (assessment.targetMaxScore - assessment.targetMinScore)
+    // Pre-populate indicator values from saved StudentIndicatorScore or legacy aspect columns (without silently clamping!)
+    var indicatorValues by remember(student.id, assessment.id, activeIndicators, initialIndicatorScores) {
+        val map = linkedMapOf<Long, Double?>()
+        val legacyValues = listOf(
+            initialScore?.aspect1Score,
+            initialScore?.aspect2Score,
+            initialScore?.aspect3Score,
+            initialScore?.aspect4Score,
+            initialScore?.aspect5Score,
+            initialScore?.aspect6Score,
+            initialScore?.aspect7Score
+        )
+        activeIndicators.forEachIndexed { idx, ind ->
+            val saved = initialIndicatorScores[ind.id]
+            map[ind.id] = when {
+                saved != null -> saved
+                initialScore != null && idx < 7 && (legacyValues[idx] ?: 0) > 0 -> legacyValues[idx]?.toDouble()
+                else -> null
+            }
+        }
+        mutableStateOf<Map<Long, Double?>>(map)
     }
-    val previewScore = (baseScore + bonus).coerceIn(0.0, 100.0)
-    val isUnderKkm = previewScore < assessment.kkm
+
+    var bonusText by remember(student.id, assessment.id) {
+        val initialBonus = initialScore?.bonusValue ?: (initialScore?.bonusScore?.toDouble() ?: 0.0)
+        mutableStateOf(if (initialBonus % 1.0 == 0.0) initialBonus.toInt().toString() else initialBonus.toString())
+    }
+    var bonusScale by remember(student.id, assessment.id) {
+        mutableStateOf(assessment.bonusScale.ifBlank { assessmentScale })
+    }
+    var notes by remember(student.id, assessment.id) {
+        mutableStateOf(initialScore?.notes ?: "")
+    }
+
+    val bonusValue = bonusText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val calcInputs = activeIndicators.map { ind ->
+        GradingEngine.IndicatorInput(
+            indicatorId = ind.id,
+            name = ind.name,
+            weight = ind.weight,
+            scoreValue = indicatorValues[ind.id]
+        )
+    }
+    val calcResult = GradingEngine.calculateFromIndicators(
+        inputs = calcInputs,
+        inputMethod = assessmentInputMethod,
+        calculationMethod = assessment.calculationMethod.ifBlank { GradingEngine.CALC_AVERAGE },
+        resultScale = assessmentScale,
+        sourceMinScore = assessment.minScore,
+        sourceMaxScore = assessment.maxScore,
+        legacyTargetMin = assessment.targetMinScore,
+        legacyTargetMax = assessment.targetMaxScore,
+        bonusValue = bonusValue,
+        bonusScale = bonusScale,
+        maxFinalScore = assessment.maxFinalScore
+    )
+    val previewFinal = calcResult.finalScore
+    val isUnderKkm = previewFinal != null && previewFinal < assessment.kkm.toDouble()
+    val scaleLabel = if (assessmentScale == GradingEngine.SCALE_1_5) "1–5" else "0–100"
+    val maxFinalLabel = if (assessment.maxFinalScore % 1.0 == 0.0) assessment.maxFinalScore.toInt().toString() else assessment.maxFinalScore.toString()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Beri Nilai Siswa", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(
-                            text = "${student.name} • NIS: ${student.nis.ifBlank { "-" }}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TealPrimary
-                        )
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Beri Nilai Siswa", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(
+                        text = "${student.name} • NIS: ${student.nis.ifBlank { "-" }}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
-                    // Student Index Navigation
-                    if (totalStudents > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SurfaceElevated,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, OutlineLight)
+                if (totalStudents > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            IconButton(
+                                onClick = { onPrevStudent?.invoke() },
+                                enabled = onPrevStudent != null,
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                IconButton(
-                                    onClick = { onPrevStudent?.invoke() },
-                                    enabled = onPrevStudent != null,
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.ChevronLeft, contentDescription = "Sebelumnya", modifier = Modifier.size(18.dp))
-                                }
-                                Text(
-                                    text = "${studentIndex + 1}/$totalStudents",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = OnSurfaceLight
-                                )
-                                IconButton(
-                                    onClick = { onNextStudent?.invoke() },
-                                    enabled = onNextStudent != null,
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.ChevronRight, contentDescription = "Selanjutnya", modifier = Modifier.size(18.dp))
-                                }
+                                Icon(Icons.Default.ChevronLeft, contentDescription = "Sebelumnya")
+                            }
+                            Text(
+                                text = "${studentIndex + 1}/$totalStudents",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = { onNextStudent?.invoke() },
+                                enabled = onNextStudent != null,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "Selanjutnya")
                             }
                         }
                     }
@@ -1003,235 +1164,151 @@ private fun IndividualScoreDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Real-Time Score Gauge Card
+                val ext = LishThemeTokens.colors
+                // Live Score Preview Card
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isUnderKkm) RedErrorContainer else GreenSuccessContainer
+                        containerColor = if (previewFinal == null) MaterialTheme.colorScheme.surfaceVariant
+                        else if (isUnderKkm) ext.alertRedContainer
+                        else MaterialTheme.colorScheme.primaryContainer
                     ),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text(
-                                "Nilai Hasil Otomatis (0 - 100):",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isUnderKkm) OnRedErrorContainer else OnGreenSuccessContainer
-                            )
-                            Text(
-                                text = "${"%.1f".format(previewScore)}",
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isUnderKkm) RedError else GreenSuccess
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isUnderKkm) RedError else GreenSuccess
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Column {
+                                Text(
+                                    "Pratinjau Nilai ($scaleLabel, maks $maxFinalLabel):",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isUnderKkm) ext.onAlertRedContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = GradingEngine.formatScore(previewFinal, assessmentScale),
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (previewFinal == null) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else if (isUnderKkm) ext.alertRed
+                                    else MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (previewFinal == null) MaterialTheme.colorScheme.outline
+                                else if (isUnderKkm) ext.alertRed
+                                else MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = when {
+                                        previewFinal == null -> "Belum Dinilai"
+                                        isUnderKkm -> "Di Bawah KKM (${assessment.kkm})"
+                                        else -> "Tuntas KKM"
+                                    },
+                                    color = when {
+                                        previewFinal == null -> MaterialTheme.colorScheme.surface
+                                        isUnderKkm -> Color.White
+                                        else -> MaterialTheme.colorScheme.onPrimary
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        if (calcResult.rawBaseScore != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val bonusSign = if (calcResult.effectiveBonus >= 0) "+" else ""
                             Text(
-                                text = if (isUnderKkm) "Di Bawah KKM (${assessment.kkm})" else "TUNTAS KKM",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
+                                text = "Dasar: ${GradingEngine.formatScore(calcResult.rawBaseScore, assessmentScale)} • Bonus: $bonusSign${GradingEngine.formatScore(calcResult.effectiveBonus, assessmentScale)} • ${calcResult.scoredIndicatorCount}/${activeIndicators.size} indikator terisi",
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
 
-                // Quick Preset Row
-                Column {
+                // Dynamic indicators list
+                if (activeIndicators.isEmpty()) {
                     Text(
-                        "Setel Nilai Cepat (Preset Semua Aspek):",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        "Memuat indikator penilaian...",
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val maxV = assessment.maxScore
-                        val midV = (assessment.minScore + assessment.maxScore) / 2
-                        val minV = assessment.minScore
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    a1 = maxV; a2 = maxV; a3 = maxV; a4 = maxV; a5 = maxV; a6 = maxV; a7 = maxV
+                } else {
+                    activeIndicators.forEachIndexed { idx, ind ->
+                        DynamicIndicatorInputCard(
+                            index = idx,
+                            indicator = ind,
+                            inputMethod = assessmentInputMethod,
+                            minScore = assessment.minScore,
+                            maxScore = assessment.maxScore,
+                            calculationMethod = assessment.calculationMethod,
+                            selectedValue = indicatorValues[ind.id],
+                            onValueChange = { newVal ->
+                                indicatorValues = indicatorValues.toMutableMap().apply {
+                                    put(ind.id, newVal)
                                 }
-                        ) {
-                            Text(
-                                text = "⭐ Maks ($maxV)",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    a1 = midV; a2 = midV; a3 = midV; a4 = midV; a5 = midV; a6 = midV; a7 = midV
-                                }
-                        ) {
-                            Text(
-                                text = "👍 Sedang ($midV)",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    a1 = minV; a2 = minV; a3 = minV; a4 = minV; a5 = minV; a6 = minV; a7 = minV
-                                }
-                        ) {
-                            Text(
-                                text = "⚠️ Min ($minV)",
-                                color = MaterialTheme.colorScheme.secondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
+                            }
+                        )
                     }
                 }
 
-                Text(
-                    "Pilih Bobot Tiap Aspek (${assessment.minScore} - ${assessment.maxScore}) • Rentang: ${assessment.targetMinScore.toInt()} - ${assessment.targetMaxScore.toInt()}:",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-
-                // Aspect 1
-                if (assessment.aspectCount >= 1) {
-                    AspectChipSelector(
-                        name = "1. ${aspectNames[0]}",
-                        selectedValue = a1,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a1 = it }
-                    )
-                }
-                // Aspect 2
-                if (assessment.aspectCount >= 2) {
-                    AspectChipSelector(
-                        name = "2. ${aspectNames[1]}",
-                        selectedValue = a2,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a2 = it }
-                    )
-                }
-                // Aspect 3
-                if (assessment.aspectCount >= 3) {
-                    AspectChipSelector(
-                        name = "3. ${aspectNames[2]}",
-                        selectedValue = a3,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a3 = it }
-                    )
-                }
-                // Aspect 4
-                if (assessment.aspectCount >= 4) {
-                    AspectChipSelector(
-                        name = "4. ${aspectNames[3]}",
-                        selectedValue = a4,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a4 = it }
-                    )
-                }
-                // Aspect 5
-                if (assessment.aspectCount >= 5) {
-                    AspectChipSelector(
-                        name = "5. ${aspectNames[4]}",
-                        selectedValue = a5,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a5 = it }
-                    )
-                }
-                // Aspect 6
-                if (assessment.aspectCount >= 6) {
-                    AspectChipSelector(
-                        name = "6. ${aspectNames[5]}",
-                        selectedValue = a6,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a6 = it }
-                    )
-                }
-                // Aspect 7
-                if (assessment.aspectCount >= 7) {
-                    AspectChipSelector(
-                        name = "7. ${aspectNames[6]}",
-                        selectedValue = a7,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a7 = it }
-                    )
-                }
-
-                // Nilai Tambahan / Bonus
-                Column {
-                    Text("Nilai Tambahan / Bonus (Poin):", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Bonus (positive or negative) + unit switcher
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(0, 2, 5, 10, 15).forEach { b ->
-                            FilterChip(
-                                selected = bonus == b,
-                                onClick = { bonus = b },
-                                label = { Text("+$b", fontWeight = FontWeight.Bold) }
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Bonus / Penyesuaian Nilai", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            TextButton(
+                                onClick = {
+                                    bonusScale = if (bonusScale == GradingEngine.SCALE_0_100) GradingEngine.SCALE_1_5 else GradingEngine.SCALE_0_100
+                                }
+                            ) {
+                                Text(
+                                    "Satuan: ${if (bonusScale == GradingEngine.SCALE_1_5) "1–5" else "0–100"}",
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = bonusText,
+                            onValueChange = { bonusText = it },
+                            label = { Text("Bonus (bisa negatif, contoh: -5 atau 5)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val quickOptions = if (bonusScale == GradingEngine.SCALE_1_5) listOf("-0.5", "0", "+0.5", "+1")
+                            else listOf("-5", "0", "+5", "+10")
+                            quickOptions.forEach { label ->
+                                FilterChip(
+                                    selected = bonusText == label.removePrefix("+"),
+                                    onClick = { bonusText = label.removePrefix("+") },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -1251,85 +1328,118 @@ private fun IndividualScoreDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (onSaveAndNext != null) {
-                    Button(
-                        onClick = { onSaveAndNext(a1, a2, a3, a4, a5, a6, a7, bonus, notes) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        shape = RoundedCornerShape(10.dp)
+                    FilledTonalButton(
+                        onClick = { onSaveAndNext(indicatorValues, bonusValue, bonusScale, notes) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
-                        Text("Simpan & Lanjut ➡", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Simpan & Lanjut", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                     }
                 }
 
                 Button(
-                    onClick = { onSave(a1, a2, a3, a4, a5, a6, a7, bonus, notes) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
+                    onClick = { onSave(indicatorValues, bonusValue, bonusScale, notes) },
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("confirm_individual_score_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_individual_score_button"),
+                    contentPadding = PaddingValues(horizontal = 14.dp)
                 ) {
-                    Text("Simpan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Simpan", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Tutup")
             }
         }
     )
 }
 
-// === MODAL: GROUP UNIFIED SCORING DIALOG ===
+// === MODAL: GROUP PERSISTENT DYNAMIC SCORING DIALOG ===
 @Composable
 private fun GroupScoreDialog(
     group: StudentGroup,
     members: List<Student>,
     assessment: Assessment,
+    indicators: List<AssessmentIndicator>,
+    initialGroupScore: GroupScore?,
     onDismiss: () -> Unit,
-    onSaveGroup: (a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int, a7: Int, notes: String) -> Unit
+    onSaveGroup: (
+        indicatorScores: Map<Long, Double?>,
+        groupBonus: Double,
+        bonusScale: String,
+        notes: String,
+        applyToMembers: Boolean,
+        overwriteScores: Boolean,
+        overwriteNotes: Boolean
+    ) -> Unit
 ) {
-    val defaultVal = assessment.minScore
-    var a1 by remember { mutableStateOf(defaultVal) }
-    var a2 by remember { mutableStateOf(defaultVal) }
-    var a3 by remember { mutableStateOf(defaultVal) }
-    var a4 by remember { mutableStateOf(defaultVal) }
-    var a5 by remember { mutableStateOf(defaultVal) }
-    var a6 by remember { mutableStateOf(defaultVal) }
-    var a7 by remember { mutableStateOf(defaultVal) }
-    var notes by remember { mutableStateOf("") }
+    val activeIndicators = remember(indicators) { indicators.filter { it.isActive }.sortedBy { it.sortOrder } }
+    val assessmentScale = assessment.resultScale.ifBlank { GradingEngine.SCALE_0_100 }
+    val assessmentInputMethod = assessment.inputMethod.ifBlank { GradingEngine.INPUT_SCALE_1_5 }
 
-    val aspectNames = listOf(
-        assessment.aspect1Name,
-        assessment.aspect2Name,
-        assessment.aspect3Name,
-        assessment.aspect4Name,
-        assessment.aspect5Name,
-        assessment.aspect6Name,
-        assessment.aspect7Name
-    )
-
-    // Calculate score preview with target score range
-    val aspectScores = listOf(a1, a2, a3, a4, a5, a6, a7).take(assessment.aspectCount)
-    val rawSum = aspectScores.sum()
-    val minPossible = assessment.aspectCount * assessment.minScore
-    val maxPossible = assessment.aspectCount * assessment.maxScore
-    val previewScore = if (maxPossible == minPossible) {
-        assessment.targetMaxScore
-    } else {
-        val ratio = ((rawSum - minPossible).toDouble() / (maxPossible - minPossible).toDouble()).coerceIn(0.0, 1.0)
-        (assessment.targetMinScore + ratio * (assessment.targetMaxScore - assessment.targetMinScore)).coerceIn(0.0, 100.0)
+    var indicatorValues by remember(group.id, assessment.id, activeIndicators, initialGroupScore) {
+        val savedMap = initialGroupScore?.let { GradeRepository.parseIndicatorScoresJson(it.indicatorScoresJson) } ?: emptyMap()
+        val map = linkedMapOf<Long, Double?>()
+        activeIndicators.forEach { ind -> map[ind.id] = savedMap[ind.id] }
+        mutableStateOf<Map<Long, Double?>>(map)
     }
+
+    var bonusText by remember(group.id, assessment.id, initialGroupScore) {
+        val initialBonus = initialGroupScore?.bonusValue ?: 0.0
+        mutableStateOf(if (initialBonus % 1.0 == 0.0) initialBonus.toInt().toString() else initialBonus.toString())
+    }
+    var bonusScale by remember(group.id, assessment.id) {
+        mutableStateOf(assessment.bonusScale.ifBlank { assessmentScale })
+    }
+    var notes by remember(group.id, assessment.id, initialGroupScore) {
+        mutableStateOf(initialGroupScore?.notes ?: "")
+    }
+
+    // Explicit non-destructive consent checkboxes
+    var applyToMembers by remember(group.id, assessment.id) { mutableStateOf(true) }
+    var overwriteExistingScores by remember(group.id, assessment.id) { mutableStateOf(false) }
+    var overwriteExistingNotes by remember(group.id, assessment.id) { mutableStateOf(false) }
+
+    val bonusValue = bonusText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val calcInputs = activeIndicators.map { ind ->
+        GradingEngine.IndicatorInput(
+            indicatorId = ind.id,
+            name = ind.name,
+            weight = ind.weight,
+            scoreValue = indicatorValues[ind.id]
+        )
+    }
+    val calcResult = GradingEngine.calculateFromIndicators(
+        inputs = calcInputs,
+        inputMethod = assessmentInputMethod,
+        calculationMethod = assessment.calculationMethod.ifBlank { GradingEngine.CALC_AVERAGE },
+        resultScale = assessmentScale,
+        sourceMinScore = assessment.minScore,
+        sourceMaxScore = assessment.maxScore,
+        legacyTargetMin = assessment.targetMinScore,
+        legacyTargetMax = assessment.targetMaxScore,
+        bonusValue = bonusValue,
+        bonusScale = bonusScale,
+        maxFinalScore = assessment.maxFinalScore
+    )
+    val scaleLabel = if (assessmentScale == GradingEngine.SCALE_1_5) "1–5" else "0–100"
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Nilai Kelompok Bersama", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    if (initialGroupScore != null) "Edit Nilai Kelompok" else "Nilai Kelompok",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
                 Text(
                     text = "${group.name} (${members.size} Siswa)",
                     fontSize = 12.sp,
@@ -1342,186 +1452,84 @@ private fun GroupScoreDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = IndigoSecondaryContainer),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            "Nilai ini akan otomatis diterapkan ke seluruh ${members.size} anggota tim:",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = OnIndigoSecondaryContainer
-                        )
-                        Text(
-                            members.joinToString(", ") { it.name },
+                            members.joinToString(", ") { it.name }.ifBlank { "Belum ada anggota kelompok" },
                             fontSize = 11.sp,
-                            color = OnIndigoSecondaryContainer
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            "Skor Terhitung: ${"%.1f".format(previewScore)} / 100",
+                            "Skor Kelompok ($scaleLabel): ${GradingEngine.formatScore(calcResult.finalScore, assessmentScale)}",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp,
-                            color = IndigoSecondary
+                            color = MaterialTheme.colorScheme.primary
                         )
+                        if (calcResult.rawBaseScore != null) {
+                            val sign = if (calcResult.effectiveBonus >= 0) "+" else ""
+                            Text(
+                                "Dasar: ${GradingEngine.formatScore(calcResult.rawBaseScore, assessmentScale)} • Bonus Grup: $sign${GradingEngine.formatScore(calcResult.effectiveBonus, assessmentScale)}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                 }
 
-                // Quick Preset Row for Group
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                activeIndicators.forEachIndexed { idx, ind ->
+                    DynamicIndicatorInputCard(
+                        index = idx,
+                        indicator = ind,
+                        inputMethod = assessmentInputMethod,
+                        minScore = assessment.minScore,
+                        maxScore = assessment.maxScore,
+                        calculationMethod = assessment.calculationMethod,
+                        selectedValue = indicatorValues[ind.id],
+                        onValueChange = { newVal ->
+                            indicatorValues = indicatorValues.toMutableMap().apply { put(ind.id, newVal) }
+                        }
+                    )
+                }
+
+                // Group Bonus
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    val maxV = assessment.maxScore
-                    val midV = (assessment.minScore + assessment.maxScore) / 2
-                    val minV = assessment.minScore
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                a1 = maxV; a2 = maxV; a3 = maxV; a4 = maxV; a5 = maxV; a6 = maxV; a7 = maxV
-                            }
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "⭐ Maks ($maxV)",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 6.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Bonus Kelompok", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            TextButton(
+                                onClick = {
+                                    bonusScale = if (bonusScale == GradingEngine.SCALE_0_100) GradingEngine.SCALE_1_5 else GradingEngine.SCALE_0_100
+                                }
+                            ) {
+                                Text("Satuan: ${if (bonusScale == GradingEngine.SCALE_1_5) "1–5" else "0–100"}", fontSize = 11.sp)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = bonusText,
+                            onValueChange = { bonusText = it },
+                            label = { Text("Bonus Grup (bisa negatif)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
                         )
                     }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                a1 = midV; a2 = midV; a3 = midV; a4 = midV; a5 = midV; a6 = midV; a7 = midV
-                            }
-                    ) {
-                        Text(
-                            text = "👍 Sedang ($midV)",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 6.dp)
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                a1 = minV; a2 = minV; a3 = minV; a4 = minV; a5 = minV; a6 = minV; a7 = minV
-                            }
-                    ) {
-                        Text(
-                            text = "⚠️ Min ($minV)",
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 6.dp)
-                        )
-                    }
-                }
-
-                Text(
-                    "Pilih Bobot Tiap Aspek (${assessment.minScore} - ${assessment.maxScore}) • Rentang Nilai: ${assessment.targetMinScore.toInt()} - ${assessment.targetMaxScore.toInt()}:",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-
-                if (assessment.aspectCount >= 1) {
-                    AspectChipSelector(
-                        name = "1. ${aspectNames[0]}",
-                        selectedValue = a1,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a1 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 2) {
-                    AspectChipSelector(
-                        name = "2. ${aspectNames[1]}",
-                        selectedValue = a2,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a2 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 3) {
-                    AspectChipSelector(
-                        name = "3. ${aspectNames[2]}",
-                        selectedValue = a3,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a3 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 4) {
-                    AspectChipSelector(
-                        name = "4. ${aspectNames[3]}",
-                        selectedValue = a4,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a4 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 5) {
-                    AspectChipSelector(
-                        name = "5. ${aspectNames[4]}",
-                        selectedValue = a5,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a5 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 6) {
-                    AspectChipSelector(
-                        name = "6. ${aspectNames[5]}",
-                        selectedValue = a6,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a6 = it }
-                    )
-                }
-                if (assessment.aspectCount >= 7) {
-                    AspectChipSelector(
-                        name = "7. ${aspectNames[6]}",
-                        selectedValue = a7,
-                        minVal = assessment.minScore,
-                        maxVal = assessment.maxScore,
-                        targetMin = assessment.targetMinScore,
-                        targetMax = assessment.targetMaxScore,
-                        onSelect = { a7 = it }
-                    )
                 }
 
                 OutlinedTextField(
@@ -1531,19 +1539,60 @@ private fun GroupScoreDialog(
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 2
                 )
+
+                // Safe Apply Options
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Text("Opsi Penerapan ke Anggota:", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable { applyToMembers = !applyToMembers }
+                        ) {
+                            Checkbox(checked = applyToMembers, onCheckedChange = { applyToMembers = it })
+                            Text("Terapkan ke anggota kelompok", fontSize = 12.sp)
+                        }
+                        if (applyToMembers) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { overwriteExistingScores = !overwriteExistingScores }
+                            ) {
+                                Checkbox(checked = overwriteExistingScores, onCheckedChange = { overwriteExistingScores = it })
+                                Text("Timpa nilai individu yang sudah ada", fontSize = 12.sp)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { overwriteExistingNotes = !overwriteExistingNotes }
+                            ) {
+                                Checkbox(checked = overwriteExistingNotes, onCheckedChange = { overwriteExistingNotes = it })
+                                Text("Timpa catatan individu yang sudah ada", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSaveGroup(a1, a2, a3, a4, a5, a6, a7, notes) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
+                onClick = {
+                    onSaveGroup(
+                        indicatorValues,
+                        bonusValue,
+                        bonusScale,
+                        notes,
+                        applyToMembers,
+                        overwriteExistingScores,
+                        overwriteExistingNotes
+                    )
+                },
+                enabled = calcResult.finalScore != null,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("confirm_group_score_button")
             ) {
-                Text("Terapkan ke Semua Anggota", fontWeight = FontWeight.Bold)
+                Text("Simpan Nilai Kelompok", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -1554,22 +1603,27 @@ private fun GroupScoreDialog(
     )
 }
 
-// === COMPONENT: ASPECT CHIP SELECTOR (NO TYPING!) ===
+// === COMPONENT: DYNAMIC INDICATOR INPUT (1-5 PRIMARY LABELED SCALE + MANUAL NUMERIC + CLEAR) ===
 @Composable
-private fun AspectChipSelector(
-    name: String,
-    selectedValue: Int,
-    minVal: Int,
-    maxVal: Int,
-    targetMin: Double = 67.0,
-    targetMax: Double = 90.0,
-    onSelect: (Int) -> Unit
+private fun DynamicIndicatorInputCard(
+    index: Int,
+    indicator: AssessmentIndicator,
+    inputMethod: String,
+    minScore: Int,
+    maxScore: Int,
+    calculationMethod: String,
+    selectedValue: Double?,
+    onValueChange: (Double?) -> Unit
 ) {
+    val isWeighted = calculationMethod == GradingEngine.CALC_WEIGHTED_AVERAGE
+    val weightBadge = if (isWeighted) " • Bobot ${if (indicator.weight % 1.0 == 0.0) indicator.weight.toInt() else indicator.weight}" else ""
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SurfaceElevated, RoundedCornerShape(10.dp))
-            .padding(8.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1577,74 +1631,131 @@ private fun AspectChipSelector(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = name,
+                text = "${index + 1}. ${indicator.name}$weightBadge",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = OnSurfaceLight,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
-
-            // Current selection badge with converted score
-            val currentConverted = if (maxVal == minVal) targetMax.toInt() else {
-                (targetMin + ((selectedValue - minVal).toDouble() / (maxVal - minVal).toDouble()) * (targetMax - targetMin)).toInt()
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = TealPrimary,
-                modifier = Modifier.padding(start = 6.dp)
+            TextButton(
+                onClick = { onValueChange(null) },
+                enabled = selectedValue != null
             ) {
                 Text(
-                    text = "Bobot $selectedValue → Nilai $currentConverted",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    if (selectedValue == null) "Belum Dinilai" else "Kosongkan",
+                    fontSize = 11.sp
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Horizontal Chip row for options with auto-calculated score mapping
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            (minVal..maxVal).forEach { value ->
-                val isSelected = selectedValue == value
-                val valueConverted = if (maxVal == minVal) targetMax.toInt() else {
-                    (targetMin + ((value - minVal).toDouble() / (maxVal - minVal).toDouble()) * (targetMax - targetMin)).toInt()
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (isSelected) TealPrimary else SurfaceCardLight,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelect(value) }
-                        .border(
-                            width = if (isSelected) 1.5.dp else 0.5.dp,
-                            color = if (isSelected) TealPrimary else OutlineLight,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp)
+        if (inputMethod == GradingEngine.INPUT_SCALE_1_5) {
+            // Primary 1-5 easy-to-tap options with labels
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                GradingEngine.SCALE_1_5_LABELS.forEach { (value, label) ->
+                    val isSelected = selectedValue != null && selectedValue.toInt() == value && selectedValue % 1.0 == 0.0
+                    val shortLabel = when (value) {
+                        1 -> "S.Krg"
+                        2 -> "Krg"
+                        3 -> "Ckp"
+                        4 -> "Bgs"
+                        else -> "B.Skl"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onValueChange(value.toDouble()) }
+                            .border(
+                                width = if (isSelected) 1.5.dp else 0.8.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(8.dp)
+                            )
                     ) {
-                        Text(
-                            text = "$value",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else OnSurfaceLight
-                        )
-                        Text(
-                            text = "($valueConverted)",
-                            fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp)
+                        ) {
+                            Text(
+                                text = "$value",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = shortLabel,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+            if (selectedValue != null) {
+                val desc = GradingEngine.SCALE_1_5_LABELS[selectedValue.toInt()]
+                if (desc != null) {
+                    Text(
+                        text = "Terpilih: ${selectedValue.toInt()} = $desc",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        } else {
+            // Manual numeric input (or legacy range)
+            var manualText by remember(indicator.id, selectedValue) {
+                mutableStateOf(
+                    when {
+                        selectedValue == null -> ""
+                        selectedValue % 1.0 == 0.0 -> selectedValue.toInt().toString()
+                        else -> selectedValue.toString()
+                    }
+                )
+            }
+            OutlinedTextField(
+                value = manualText,
+                onValueChange = { input ->
+                    manualText = input
+                    onValueChange(input.replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() })
+                },
+                label = { Text("Nilai ($minScore–$maxScore)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            if (inputMethod == GradingEngine.INPUT_LEGACY_RANGE && maxScore - minScore <= 10) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (minScore..maxScore).forEach { v ->
+                        val isSelected = selectedValue != null && selectedValue.toInt() == v
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onValueChange(v.toDouble()) }
+                                .border(0.8.dp, if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        ) {
+                            Text(
+                                text = "$v",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

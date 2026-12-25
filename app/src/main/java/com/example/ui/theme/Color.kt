@@ -2,91 +2,133 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// === SOOTHING MODERN PALETTE (Light & Dark) ===
-// Primary: Deep Royal / Slate Indigo (Accessible, professional, calm)
-val PrimaryLight = Color(0xFF1E40AF) // Deep Royal Blue
-val PrimaryLightDark = Color(0xFF1E3A8A)
-val PrimaryContainerLight = Color(0xFFEFF6FF) // Soft Sky/Ice Blue
-val OnPrimaryContainerLight = Color(0xFF1E3A8A)
+// === OFFICIAL LISHNILAI V2 DESIGN TOKENS ===
+val LishBackgroundLight = Color(0xFFF8FAFF)     // Soft bright white background
+val LishPrimaryBlue = Color(0xFF0656D6)         // Primary button / aksi utama
+val LishAppBarBlue = Color(0xFF06328F)          // Brand royal blue accent
+val LishNavyInk = Color(0xFF000D37)             // Heading dan teks utama (high contrast on white)
+val LishCardLight = Color(0xFFFFFFFF)           // Card putih bersih
+val LishSecondarySteel = Color(0xFF97ADDE)      // Secondary / garis
+val LishGoldAccent = Color(0xFFFDC919)          // Aksen prestasi
+val LishAlertRed = Color(0xFFF81829)            // Indikator nilai tertentu
 
-val PrimaryDark = Color(0xFF93C5FD) // Soft Luminous Blue
-val PrimaryContainerDark = Color(0xFF1E3A8A)
-val OnPrimaryContainerDark = Color(0xFFDBEAFE)
+// Refined Light Mode Supporting Tokens (Predominantly white, crisp readability)
+val LishPrimaryContainerLight = Color(0xFFEBF2FF)
+val LishOnPrimaryContainerLight = Color(0xFF052E7F)
+val LishSecondaryContainerLight = Color(0xFFF2F5FC)
+val LishOnSecondaryContainerLight = Color(0xFF000D37)
+val LishSurfaceVariantLight = Color(0xFFF3F6FC)
+val LishOnSurfaceVariantLight = Color(0xFF3B496B)
+val LishOutlineLight = Color(0xFF97ADDE)
+val LishOutlineVariantLight = Color(0xFFDFE6F5)
+val LishGoldContainerLight = Color(0xFFFFF7D6)
+val LishOnGoldContainerLight = Color(0xFF4D3800)
+val LishAlertContainerLight = Color(0xFFFFEEF0)
+val LishOnAlertContainerLight = Color(0xFF9E0A16)
 
-// Secondary: Refined Slate / Steel
-val SecondaryLight = Color(0xFF475569) // Slate Steel
-val SecondaryContainerLight = Color(0xFFF1F5F9)
-val OnSecondaryContainerLight = Color(0xFF0F172A)
+// Refined Dark Mode Tokens (Deep Navy preserving LishNilai Blue identity)
+val LishBackgroundDark = Color(0xFF071024)
+val LishAppBarDark = Color(0xFF06205E)
+val LishCardDark = Color(0xFF101D3B)
+val LishSurfaceVariantDark = Color(0xFF18284E)
+val LishPrimaryDark = Color(0xFF6BA5FF)
+val LishOnPrimaryDark = Color(0xFF001A4A)
+val LishPrimaryContainerDark = Color(0xFF0E3580)
+val LishOnPrimaryContainerDark = Color(0xFFDDE9FF)
+val LishSecondaryDark = Color(0xFF97ADDE)
+val LishOnSecondaryDark = Color(0xFF07183B)
+val LishSecondaryContainerDark = Color(0xFF1E315C)
+val LishOnSecondaryContainerDark = Color(0xFFE3ECFC)
+val LishOnSurfaceDark = Color(0xFFF0F4FF)
+val LishOnSurfaceVariantDark = Color(0xFFB5C4E3)
+val LishOutlineDark = Color(0xFF476299)
+val LishOutlineVariantDark = Color(0xFF263B66)
+val LishGoldContainerDark = Color(0xFF4A3800)
+val LishOnGoldContainerDark = Color(0xFFFFE57F)
+val LishAlertDark = Color(0xFFFF5C6A)
+val LishAlertContainerDark = Color(0xFF4B0C14)
+val LishOnAlertContainerDark = Color(0xFFFFD8DC)
 
-val SecondaryDark = Color(0xFFCBD5E1) // Soft Slate
-val SecondaryContainerDark = Color(0xFF334155)
-val OnSecondaryContainerDark = Color(0xFFF8FAFC)
+// === COMPATIBILITY ALIASES (Mapped strictly to LishNilai V2 palette) ===
+val PrimaryLight = LishPrimaryBlue
+val PrimaryLightDark = LishAppBarBlue
+val PrimaryContainerLight = LishPrimaryContainerLight
+val OnPrimaryContainerLight = LishOnPrimaryContainerLight
 
-// Tertiary: Warm Bronze / Slate Amber (Subtle Accents)
-val TertiaryLight = Color(0xFFB45309)
-val TertiaryContainerLight = Color(0xFFFEF3C7)
-val OnTertiaryContainerLight = Color(0xFF78350F)
+val PrimaryDark = LishPrimaryDark
+val PrimaryContainerDark = LishPrimaryContainerDark
+val OnPrimaryContainerDark = LishOnPrimaryContainerDark
 
-val TertiaryDark = Color(0xFFFCD34D)
-val TertiaryContainerDark = Color(0xFF78350F)
-val OnTertiaryContainerDark = Color(0xFFFEF3C7)
+val SecondaryLight = Color(0xFF2E4D8A)
+val SecondaryContainerLight = LishSecondaryContainerLight
+val OnSecondaryContainerLight = LishOnSecondaryContainerLight
 
-// Surfaces & Backgrounds - Light Mode
-val SurfaceLight = Color(0xFFFFFFFF)
-val SurfaceBackground = Color(0xFFF8FAFC) // Soothing canvas
-val SurfaceCardLight = Color(0xFFFFFFFF)
-val SurfaceCardMuted = Color(0xFFF8FAFC)
-val SurfaceElevated = Color(0xFFF1F5F9)
+val SecondaryDark = LishSecondaryDark
+val SecondaryContainerDark = LishSecondaryContainerDark
+val OnSecondaryContainerDark = LishOnSecondaryContainerDark
 
-// Surfaces & Backgrounds - Dark Mode (Rich OLED & Slate Canvas, easy on the eyes)
-val SurfaceDark = Color(0xFF0F172A) // Rich Deep Slate Navy
-val SurfaceBackgroundDark = Color(0xFF090D16) // Deep Dark Canvas
-val SurfaceCardDark = Color(0xFF1E293B) // Elevated Slate Card
-val SurfaceCardMutedDark = Color(0xFF162032)
-val SurfaceElevatedDark = Color(0xFF273549) // Soothing Elevated Card
+val TertiaryLight = Color(0xFF9A7200)
+val TertiaryContainerLight = LishGoldContainerLight
+val OnTertiaryContainerLight = LishOnGoldContainerLight
 
-// High Contrast Text Colors
-val OnSurfaceLight = Color(0xFF0F172A) // Rich Deep Slate/Black
-val OnSurfaceVariantLight = Color(0xFF334155) // Slate
-val TextMuted = Color(0xFF64748B) // Medium Slate
-val OutlineLight = Color(0xFFE2E8F0) // Clean subtle border
+val TertiaryDark = LishGoldAccent
+val TertiaryContainerDark = LishGoldContainerDark
+val OnTertiaryContainerDark = LishOnGoldContainerDark
 
-val OnSurfaceDark = Color(0xFFF8FAFC) // Crisp White
-val OnSurfaceVariantDark = Color(0xFFCBD5E1) // Soft Light Slate
-val TextMutedDark = Color(0xFF94A3B8)
-val OutlineDark = Color(0xFF334155) // Clean dark border
+val SurfaceLight = LishCardLight
+val SurfaceBackground = LishBackgroundLight
+val SurfaceCardLight = LishCardLight
+val SurfaceCardMuted = Color(0xFFF0F4FC)
+val SurfaceElevated = LishSurfaceVariantLight
 
-// Semantic Status Colors (Used purely for Badges & Status Indicators, NOT solid button backgrounds)
-val RedError = Color(0xFFDC2626)
-val RedErrorContainer = Color(0xFFFEF2F2)
-val RedErrorBorder = Color(0xFFFECACA)
+val SurfaceDark = LishCardDark
+val SurfaceBackgroundDark = LishBackgroundDark
+val SurfaceCardDark = LishCardDark
+val SurfaceCardMutedDark = Color(0xFF0C1630)
+val SurfaceElevatedDark = LishSurfaceVariantDark
+
+val OnSurfaceLight = LishNavyInk
+val OnSurfaceVariantLight = LishOnSurfaceVariantLight
+val TextMuted = Color(0xFF5A6A8E)
+val OutlineLight = LishOutlineVariantLight
+
+val OnSurfaceDark = LishOnSurfaceDark
+val OnSurfaceVariantDark = LishOnSurfaceVariantDark
+val TextMutedDark = Color(0xFF90A4CC)
+val OutlineDark = LishOutlineDark
+
+// Status colors (strictly for indicators & badges, NOT overuse on buttons)
+val RedError = LishAlertRed
+val RedErrorContainer = LishAlertContainerLight
+val RedErrorBorder = Color(0xFFF6B4BA)
 val OnRedError = Color(0xFFFFFFFF)
-val OnRedErrorContainer = Color(0xFF991B1B)
+val OnRedErrorContainer = LishOnAlertContainerLight
 
-val GreenSuccess = Color(0xFF16A34A)
-val GreenSuccessContainer = Color(0xFFECFDF5)
-val OnGreenSuccessContainer = Color(0xFF065F46)
+// Replace legacy loud green/purple aliases with calm brand blue/gold tones
+val GreenSuccess = LishPrimaryBlue
+val GreenSuccessContainer = LishPrimaryContainerLight
+val OnGreenSuccessContainer = LishOnPrimaryContainerLight
 
-val YellowWarning = Color(0xFFD97706)
-val YellowWarningContainer = Color(0xFFFEF3C7)
+val YellowWarning = LishGoldAccent
+val YellowWarningContainer = LishGoldContainerLight
 
-val PurpleRemedialContainer = Color(0xFFF5F3FF)
-val PurpleRemedialText = Color(0xFF6D28D9)
-val PurpleRemedialBorder = Color(0xFFDDD6FE)
+val PurpleRemedialContainer = LishSecondaryContainerLight
+val PurpleRemedialText = LishAppBarBlue
+val PurpleRemedialBorder = LishSecondarySteel
 
-// Aliases for compatibility
-val TealPrimary = PrimaryLight
-val TealPrimaryDark = PrimaryLightDark
-val TealPrimaryContainer = PrimaryContainerLight
-val OnTealPrimaryContainer = OnPrimaryContainerLight
+// Legacy aliases
+val TealPrimary = LishPrimaryBlue
+val TealPrimaryDark = LishAppBarBlue
+val TealPrimaryContainer = LishPrimaryContainerLight
+val OnTealPrimaryContainer = LishOnPrimaryContainerLight
 
-val IndigoSecondary = SecondaryLight
-val IndigoSecondaryContainer = SecondaryContainerLight
-val OnIndigoSecondaryContainer = OnSecondaryContainerLight
+val IndigoSecondary = LishAppBarBlue
+val IndigoSecondaryContainer = LishSecondaryContainerLight
+val OnIndigoSecondaryContainer = LishOnSecondaryContainerLight
 
-val AmberTertiary = TertiaryLight
-val AmberTertiaryContainer = TertiaryContainerLight
-val OnAmberTertiaryContainer = OnTertiaryContainerLight
+val AmberTertiary = LishGoldAccent
+val AmberTertiaryContainer = LishGoldContainerLight
+val OnAmberTertiaryContainer = LishOnGoldContainerLight
 
-val TealPrimaryDarkTheme = PrimaryDark
-val IndigoSecondaryDarkTheme = SecondaryDark
+val TealPrimaryDarkTheme = LishPrimaryDark
+val IndigoSecondaryDarkTheme = LishSecondaryDark
