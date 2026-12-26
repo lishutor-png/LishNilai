@@ -37,13 +37,40 @@ jobs:
           chmod +x gradlew
         fi
 
+    - name: Verify JDK & Gradle Environment
+      run: |
+        java -version
+        echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+        echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+        echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+        if [ -f "./gradlew" ]; then
+          ./gradlew --version
+        else
+          gradle --version
+        fi
+
     - name: Run Unit & Migration Tests
       run: |
-        if [ -f "./gradlew" ]; then
-          ./gradlew :app:testDebugUnitTest --stacktrace
-        else
-          gradle :app:testDebugUnitTest --stacktrace
+        JAVA_HOME_ARG=""
+        if [ -n "${JAVA_HOME:-}" ]; then
+          JAVA_HOME_ARG="-Dorg.gradle.java.home=${JAVA_HOME}"
         fi
+        if [ -f "./gradlew" ]; then
+          ./gradlew :app:testDebugUnitTest $JAVA_HOME_ARG --stacktrace --console=plain
+        else
+          gradle :app:testDebugUnitTest $JAVA_HOME_ARG --stacktrace --console=plain
+        fi
+
+    - name: Upload Unit Test Reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: LishNilai-Test-Reports
+        path: |
+          app/build/reports/tests/testDebugUnitTest/
+          app/build/test-results/testDebugUnitTest/
+        if-no-files-found: warn
+        retention-days: 14
 
     - name: Build Debug APK
       run: |
