@@ -907,6 +907,71 @@ class GradeRepository(
         resultId
     }
 
+    /**
+     * Copies an assessment's configuration and all active dynamic indicators to one or more target
+     * classes inside a single atomic Room transaction. Student scores and group scores are never copied,
+     * and the source assessment remains untouched.
+     */
+    suspend fun copyAssessmentToClasses(
+        sourceAssessmentId: Long,
+        targetClassIds: List<Long>,
+        newTitle: String? = null,
+        useTargetClassDefaultKkm: Boolean = false
+    ): List<Long> = withContext(Dispatchers.IO) {
+        val distinctTargets = targetClassIds.distinct().filter { it > 0L }
+        if (distinctTargets.isEmpty()) return@withContext emptyList()
+
+        val source = dao.getAssessmentDirect(sourceAssessmentId)
+            ?: throw IllegalStateException("Penilaian sumber tidak ditemukan.")
+
+        val activeIndicators = ensureLegacyIndicators(source)
+            .filter { it.isActive }
+            .sortedBy { it.sortOrder }
+
+        val targetTitle = newTitle?.trim()?.ifBlank { source.title } ?: source.title
+        val syncedSource = syncLegacyAspectNames(
+            source.copy(
+                title = targetTitle,
+                isGroupAssessment = source.scoringMode == GradingEngine.MODE_GROUP_ONLY,
+                indicatorsConfigured = true
+            ),
+            activeIndicators
+        )
+
+        val now = System.currentTimeMillis()
+        val createdIds = mutableListOf<Long>()
+
+        runInTransaction {
+            distinctTargets.forEachIndexed { offset, targetClassId ->
+                val targetClass = dao.getClassDirect(targetClassId) ?: return@forEachIndexed
+                val clone = syncedSource.copy(
+                    id = 0L,
+                    classId = targetClass.id,
+                    title = targetTitle,
+                    kkm = if (useTargetClassDefaultKkm) targetClass.defaultKkm else source.kkm,
+                    createdAt = now + offset,
+                    indicatorsConfigured = true
+                )
+                val newAssessmentId = dao.insertAssessment(clone)
+                if (activeIndicators.isNotEmpty()) {
+                    val indicatorClones = activeIndicators.mapIndexed { idx, ind ->
+                        AssessmentIndicator(
+                            id = 0L,
+                            assessmentId = newAssessmentId,
+                            name = ind.name,
+                            weight = ind.weight,
+                            sortOrder = idx,
+                            isActive = true
+                        )
+                    }
+                    dao.insertIndicators(indicatorClones)
+                }
+                createdIds.add(newAssessmentId)
+            }
+        }
+        createdIds
+    }
+
     private fun syncLegacyAspectNames(
         assessment: Assessment,
         activeIndicators: List<AssessmentIndicator>

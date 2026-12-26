@@ -31,6 +31,7 @@ import com.example.data.model.*
 import com.example.data.repository.GradeRepository
 import com.example.domain.GradingEngine
 import com.example.ui.components.AssessmentDialog
+import com.example.ui.components.CopyAssessmentDialog
 import com.example.ui.components.QuickScoreRangeDialog
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.LishNilaiViewModel
@@ -60,9 +61,12 @@ fun GradingScreen(
     val currentIndicatorScores by viewModel.currentIndicatorScores.collectAsState()
     val currentGroupScores by viewModel.currentGroupScores.collectAsState()
     val displayScale by viewModel.displayScale.collectAsState()
+    val allClasses by viewModel.allClasses.collectAsState()
+    val studentCountsByClass by viewModel.studentCountsByClass.collectAsState()
 
     var showEditAssessmentDialog by remember { mutableStateOf(false) }
     var showNewAssessmentDialog by remember { mutableStateOf(false) }
+    var showCopyAssessmentDialog by remember { mutableStateOf(false) }
     var showScoreRangeDialog by remember { mutableStateOf(false) }
     var editInitialIndicators by remember { mutableStateOf<List<AssessmentIndicator>>(emptyList()) }
 
@@ -211,13 +215,27 @@ fun GradingScreen(
                                 }
                             }
 
-                            IconButton(
-                                onClick = { showEditAssessmentDialog = true },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("edit_assessment_button")
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit Penilaian", tint = MaterialTheme.colorScheme.primary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { showCopyAssessmentDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("copy_assessment_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Salin Penilaian ke Kelas Lain",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showEditAssessmentDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("edit_assessment_button")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Penilaian", tint = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
 
@@ -748,6 +766,25 @@ fun GradingScreen(
             onConfirm = { minVal, maxVal ->
                 viewModel.updateAssessmentScoreRange(activeAssessment, minVal, maxVal)
                 showScoreRangeDialog = false
+            }
+        )
+    }
+
+    // Copy Assessment to Other Classes Dialog
+    if (showCopyAssessmentDialog && activeAssessment != null) {
+        CopyAssessmentDialog(
+            sourceAssessment = activeAssessment,
+            allClasses = allClasses,
+            studentCountsByClass = studentCountsByClass,
+            onDismiss = { showCopyAssessmentDialog = false },
+            onConfirmCopy = { targetClasses, newTitle, useTargetDefaultKkm ->
+                viewModel.copyAssessmentToClasses(
+                    sourceAssessment = activeAssessment,
+                    targetClasses = targetClasses,
+                    newTitle = newTitle,
+                    useTargetClassDefaultKkm = useTargetDefaultKkm
+                )
+                showCopyAssessmentDialog = false
             }
         )
     }

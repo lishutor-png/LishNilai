@@ -326,8 +326,8 @@ private fun SheetConfigurationCard(
     onUpdateClassInfo: (String, String) -> Unit,
     onUpdateConflictAction: (SheetConflictAction) -> Unit
 ) {
-    var classNameText by remember(sheet.sheetIndex, sheet.targetClassName) { mutableStateOf(sheet.targetClassName) }
-    var subjectText by remember(sheet.sheetIndex, sheet.targetSubject) { mutableStateOf(sheet.targetSubject) }
+    var classNameText by remember(sheet.sheetIndex) { mutableStateOf(sheet.targetClassName) }
+    var subjectText by remember(sheet.sheetIndex) { mutableStateOf(sheet.targetSubject) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),

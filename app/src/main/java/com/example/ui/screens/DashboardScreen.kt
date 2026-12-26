@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.Assessment
 import com.example.domain.GradingEngine
 import com.example.ui.components.*
 import com.example.ui.theme.LishThemeTokens
@@ -50,6 +51,7 @@ fun DashboardScreen(
 
     var showAddClassDialog by remember { mutableStateOf(false) }
     var showAddAssessmentDialog by remember { mutableStateOf(false) }
+    var copyTargetAssessment by remember { mutableStateOf<Assessment?>(null) }
     var classDropdownExpanded by remember { mutableStateOf(false) }
 
     val activeClass = selectedClass ?: allClasses.firstOrNull()
@@ -609,7 +611,8 @@ fun DashboardScreen(
                         onOpenClick = {
                             viewModel.selectAssessment(assessment.id)
                             viewModel.setTab(MainTab.PENILAIAN)
-                        }
+                        },
+                        onCopyClick = { copyTargetAssessment = assessment }
                     )
                 }
             }
@@ -633,6 +636,24 @@ fun DashboardScreen(
             onConfirmWithIndicators = { newAssessment, indicators ->
                 viewModel.saveAssessmentWithIndicators(newAssessment, indicators, isNew = true)
                 showAddAssessmentDialog = false
+            }
+        )
+    }
+
+    copyTargetAssessment?.let { source ->
+        CopyAssessmentDialog(
+            sourceAssessment = source,
+            allClasses = allClasses,
+            studentCountsByClass = studentCountsByClass,
+            onDismiss = { copyTargetAssessment = null },
+            onConfirmCopy = { targetClasses, newTitle, useTargetDefaultKkm ->
+                viewModel.copyAssessmentToClasses(
+                    sourceAssessment = source,
+                    targetClasses = targetClasses,
+                    newTitle = newTitle,
+                    useTargetClassDefaultKkm = useTargetDefaultKkm
+                )
+                copyTargetAssessment = null
             }
         )
     }

@@ -283,6 +283,7 @@ fun LishSecondaryButton(
 fun LishAssessmentCard(
     assessment: Assessment,
     onOpenClick: () -> Unit,
+    onCopyClick: (() -> Unit)? = null,
     subtitleOverride: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -345,14 +346,31 @@ fun LishAssessmentCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(
-                    onClick = onOpenClick,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp)
-                ) {
-                    Text("Nilai", style = MaterialTheme.typography.labelLarge)
+                Spacer(modifier = Modifier.width(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onCopyClick != null) {
+                        IconButton(
+                            onClick = onCopyClick,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("dashboard_copy_assessment_${assessment.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Salin ${assessment.title} ke kelas lain",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenClick,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp)
+                    ) {
+                        Text("Nilai", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
 

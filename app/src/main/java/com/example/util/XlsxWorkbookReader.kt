@@ -5,31 +5,38 @@ import org.xml.sax.InputSource
 import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.StringReader
 import java.math.BigDecimal
-import java.util.zip.ZipInputStream
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.zip.ZipFile
 import javax.xml.XMLConstants
 import javax.xml.parsers.SAXParserFactory
 
 /**
  * Pure Kotlin/Android offline OOXML (.xlsx) multi-sheet workbook reader.
  *
- * Uses built-in java.util.zip.ZipInputStream + javax.xml.parsers.SAXParserFactory:
+ * Uses built-in java.util.zip.ZipFile (on a bounded temp file) + javax.xml.parsers.SAXParserFactory:
  * - Zero external dependencies & zero APK bloat.
- * - Full compatibility with AGP 9.1.1, Kotlin 2.2.10, Android API 24-36+, and Robolectric/JVM tests.
- * - Reads real .xlsx OOXML ZIP packages (never treats .xlsx as CSV).
- * - Preserves sparse columns/rows via exact Excel cell coordinates (e.g., A1, C5, AA12).
- * - Supports sharedStrings (including rich text <r><t>), inlineStr, formula string (<v>/<t>),
- *   numeric cells (strips trailing .0 for whole numbers like NIS), booleans, and hidden sheets.
+ * - Avoids loading the entire .xlsx archive (e.g. embedded media/styles/themes) into heap memory.
+ * - Handles real-world Excel / Google Sheets / WPS ZIP central directories and data descriptors.
+ * - Sanitizes UTF-8 BOM and illegal XML 1.0 control characters before parsing.
+ * - Full compatibility with Android API 24-36+ and Robolectric/JVM tests.
  */
 object XlsxWorkbookReader {
 
+    const val MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024L // 25 MB compressed input limit
     private const val MAX_ENTRY_BYTES = 15 * 1024 * 1024L // 15 MB per XML entry
-    private const val MAX_TOTAL_BYTES = 50 * 1024 * 1024L // 50 MB total uncompressed safeguard
+    private const val MAX_TOTAL_BYTES = 50 * 1024 * 1024L // 50 MB total uncompressed XML safeguard
     private const val MAX_SHEETS = 100
     private const val MAX_ROWS_PER_SHEET = 20_000
     private const val MAX_COLS_PER_ROW = 256
+    private const val MAX_NUMERIC_PLAIN_LENGTH = 128
+    private const val MAX_NUMERIC_MAGNITUDE = 100
 
     private val ZIP_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
     private val ZIP_EMPTY_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
@@ -56,7 +63,7 @@ object XlsxWorkbookReader {
     }
 
     fun isXlsxFileName(fileName: String): Boolean {
-        val lower = fileName.lowercase()
+        val lower = fileName.lowercase(Locale.ROOT)
         return lower.endsWith(".xlsx") || lower.endsWith(".xlsm")
     }
 
@@ -69,23 +76,80 @@ object XlsxWorkbookReader {
     }
 
     /**
-     * Reads all sheets from an .xlsx InputStream safely offline.
+     * Copies an input stream to a destination file with a strict byte ceiling.
+     * Throws [XlsxReadException] if the file exceeds [maxBytes].
+     */
+    fun copyStreamToTempFile(
+        inputStream: InputStream,
+        destination: File,
+        maxBytes: Long = MAX_IMPORT_FILE_BYTES
+    ): Long {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        FileOutputStream(destination).use { out ->
+            while (true) {
+                val read = inputStream.read(buffer)
+                if (read == -1) break
+                if (read == 0) continue
+                total += read
+                if (total > maxBytes) {
+                    throw XlsxReadException(
+                        "Ukuran file terlalu besar (maksimal ${maxBytes / (1024 * 1024)} MB). " +
+                            "Hapus gambar atau objek berat di Excel lalu coba lagi."
+                    )
+                }
+                out.write(buffer, 0, read)
+            }
+            out.flush()
+        }
+        return total
+    }
+
+    /**
+     * Reads all sheets from an .xlsx InputStream safely offline via a bounded temp file.
      */
     fun readWorkbook(
         inputStream: InputStream,
         fileName: String = "workbook.xlsx"
     ): RawSpreadsheetWorkbook {
-        val rawBytes = readBoundedBytes(inputStream, MAX_TOTAL_BYTES)
-        if (rawBytes.isEmpty()) {
+        val tempFile = File.createTempFile("lishnilai_xlsx_", ".tmp")
+        return try {
+            val size = copyStreamToTempFile(inputStream, tempFile, MAX_IMPORT_FILE_BYTES)
+            if (size == 0L) {
+                throw XlsxReadException("File Excel kosong atau tidak dapat dibaca.")
+            }
+            readWorkbookFromFile(tempFile, fileName)
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    /**
+     * Reads all sheets from a local .xlsx File using [ZipFile] so only relevant XML entries
+     * are decompressed into memory.
+     */
+    fun readWorkbookFromFile(
+        file: File,
+        fileName: String = file.name.ifBlank { "workbook.xlsx" }
+    ): RawSpreadsheetWorkbook {
+        if (!file.exists() || file.length() == 0L) {
             throw XlsxReadException("File Excel kosong atau tidak dapat dibaca.")
         }
-        if (isLegacyXlsBytes(rawBytes)) {
+        if (file.length() > MAX_IMPORT_FILE_BYTES) {
+            throw XlsxReadException(
+                "Ukuran file terlalu besar (maksimal ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB). " +
+                    "Kurangi ukuran file Excel lalu coba lagi."
+            )
+        }
+
+        val header = readHeaderBytes(file, 8)
+        if (isLegacyXlsBytes(header)) {
             throw XlsxReadException(
                 "Format Excel lama (.xls) atau file terproteksi sandi tidak didukung. " +
                     "Buka di Excel lalu simpan ulang sebagai .xlsx tanpa kata sandi."
             )
         }
-        if (!isZipOrXlsxBytes(rawBytes)) {
+        if (!isZipOrXlsxBytes(header)) {
             throw XlsxReadException(
                 "File bukan format Excel (.xlsx) yang valid. Pastikan file berekstensi .xlsx dan tidak rusak."
             )
@@ -95,28 +159,38 @@ object XlsxWorkbookReader {
         var totalRead = 0L
 
         try {
-            ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val normalizedName = normalizeZipPath(entry.name)
-                        if (isRelevantXmlEntry(normalizedName)) {
-                            val data = readBoundedBytes(zis, MAX_ENTRY_BYTES)
-                            totalRead += data.size
-                            if (totalRead > MAX_TOTAL_BYTES) {
-                                throw XlsxReadException("Ukuran data Excel melebihi batas aman (50 MB).")
-                            }
-                            entries[normalizedName] = data
-                        }
+            ZipFile(file).use { zipFile ->
+                val enumeration = zipFile.entries()
+                while (enumeration.hasMoreElements()) {
+                    val entry = enumeration.nextElement()
+                    if (entry.isDirectory) continue
+
+                    val normalizedLower = normalizeZipPath(entry.name).lowercase(Locale.ROOT)
+                    if (!isRelevantXmlEntry(normalizedLower)) continue
+
+                    if (entry.size > MAX_ENTRY_BYTES) {
+                        throw XlsxReadException("Salah satu bagian XML Excel terlalu besar (maksimal 15 MB).")
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+
+                    zipFile.getInputStream(entry).use { entryStream ->
+                        val data = readBoundedBytes(entryStream, MAX_ENTRY_BYTES)
+                        totalRead += data.size
+                        if (totalRead > MAX_TOTAL_BYTES) {
+                            throw XlsxReadException("Ukuran data XML Excel melebihi batas aman (50 MB).")
+                        }
+                        entries[normalizedLower] = data
+                    }
                 }
             }
         } catch (e: XlsxReadException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            throw XlsxReadException("Memori perangkat tidak cukup untuk membaca file Excel ini.", e)
         } catch (e: Exception) {
-            throw XlsxReadException("File .xlsx rusak atau tidak dapat diekstrak: ${e.message}", e)
+            throw XlsxReadException(
+                "File .xlsx rusak atau tidak dapat dibuka: ${e.message ?: "format tidak dikenal"}",
+                e
+            )
         }
 
         val workbookBytes = entries["xl/workbook.xml"]
@@ -125,7 +199,7 @@ object XlsxWorkbookReader {
         val relsBytes = entries["xl/_rels/workbook.xml.rels"]
             ?: throw XlsxReadException("Struktur relasi sheet Excel tidak ditemukan (workbook.xml.rels).")
 
-        val sharedStrings = entries["xl/sharedStrings.xml"]
+        val sharedStrings = entries["xl/sharedstrings.xml"]
             ?.let { parseSharedStrings(it) }
             ?: emptyList()
 
@@ -142,12 +216,12 @@ object XlsxWorkbookReader {
         val parsedSheets = mutableListOf<RawSpreadsheetSheet>()
         sheetRefs.forEachIndexed { idx, ref ->
             val rawTarget = relTargets[ref.relationId]
-            val resolvedPath = resolveWorksheetPath(rawTarget)
-            val sheetBytes = resolvedPath?.let { entries[it] }
+            val resolvedLower = resolveWorksheetPath(rawTarget)?.lowercase(Locale.ROOT)
+            val sheetBytes = resolvedLower?.let { entries[it] }
                 ?: entries["xl/worksheets/sheet${idx + 1}.xml"]
 
             if (sheetBytes != null) {
-                val rows = parseWorksheet(sheetBytes, sharedStrings)
+                val rows = parseWorksheet(sheetBytes, sharedStrings, ref.name.ifBlank { "Sheet ${idx + 1}" })
                 parsedSheets.add(
                     RawSpreadsheetSheet(
                         index = idx,
@@ -170,31 +244,40 @@ object XlsxWorkbookReader {
         )
     }
 
-    private fun isRelevantXmlEntry(path: String): Boolean {
-        return path == "xl/workbook.xml" ||
-            path == "xl/_rels/workbook.xml.rels" ||
-            path == "xl/sharedStrings.xml" ||
-            (path.startsWith("xl/worksheets/") && path.endsWith(".xml")) ||
-            (path.startsWith("xl/chartsheets/") && false)
+    private fun readHeaderBytes(file: File, count: Int): ByteArray {
+        val buffer = ByteArray(count)
+        return file.inputStream().use { input ->
+            var offset = 0
+            while (offset < count) {
+                val read = input.read(buffer, offset, count - offset)
+                if (read == -1) break
+                if (read > 0) offset += read
+            }
+            if (offset == count) buffer else buffer.copyOf(offset)
+        }
+    }
+
+    private fun isRelevantXmlEntry(lowerPath: String): Boolean {
+        return lowerPath == "xl/workbook.xml" ||
+            lowerPath == "xl/_rels/workbook.xml.rels" ||
+            lowerPath == "xl/sharedstrings.xml" ||
+            (lowerPath.startsWith("xl/worksheets/") && lowerPath.endsWith(".xml"))
     }
 
     private fun normalizeZipPath(raw: String): String {
         return raw.replace('\\', '/').trimStart('/')
     }
 
-    private fun resolveWorksheetPath(target: String?): String? {
+    internal fun resolveWorksheetPath(target: String?): String? {
         if (target.isNullOrBlank()) return null
-        val cleaned = target.replace('\\', '/').trim()
+        val decoded = decodePercentPath(target)
+        val cleaned = decoded.replace('\\', '/').trim()
         val combined = when {
             cleaned.startsWith("/") -> cleaned.trimStart('/')
-            cleaned.startsWith("xl/") -> cleaned
-            cleaned.startsWith("../") -> {
-                // Relative to xl/_rels -> go up to root
-                cleaned.removePrefix("../")
-            }
+            cleaned.startsWith("xl/", ignoreCase = true) -> cleaned
+            cleaned.startsWith("../") -> cleaned.removePrefix("../")
             else -> "xl/$cleaned"
         }
-        // Collapse any remaining ./ or ../ segments
         val parts = mutableListOf<String>()
         combined.split('/').forEach { segment ->
             when {
@@ -204,6 +287,13 @@ object XlsxWorkbookReader {
             }
         }
         return parts.joinToString("/")
+    }
+
+    private fun decodePercentPath(raw: String): String {
+        if (!raw.contains('%')) return raw
+        return runCatching {
+            URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+        }.getOrDefault(raw)
     }
 
     private fun createSafeSaxParserFactory(): SAXParserFactory {
@@ -216,10 +306,50 @@ object XlsxWorkbookReader {
         return factory
     }
 
+    /**
+     * Strips UTF-8 BOM and illegal XML 1.0 control characters so SAX parsers on Android/Harmony
+     * do not crash when reading Excel files exported by WPS Office, Google Sheets, or legacy tools.
+     */
+    internal fun sanitizeXmlToInputSource(xmlBytes: ByteArray): InputSource {
+        val offset = if (
+            xmlBytes.size >= 3 &&
+            xmlBytes[0] == 0xEF.toByte() &&
+            xmlBytes[1] == 0xBB.toByte() &&
+            xmlBytes[2] == 0xBF.toByte()
+        ) 3 else 0
+
+        val rawText = String(xmlBytes, offset, xmlBytes.size - offset, Charsets.UTF_8)
+        var needsSanitize = false
+        for (ch in rawText) {
+            if (isIllegalXmlChar(ch)) {
+                needsSanitize = true
+                break
+            }
+        }
+        if (!needsSanitize) {
+            return InputSource(ByteArrayInputStream(xmlBytes, offset, xmlBytes.size - offset))
+        }
+
+        val cleaned = StringBuilder(rawText.length)
+        for (ch in rawText) {
+            if (!isIllegalXmlChar(ch)) {
+                cleaned.append(ch)
+            }
+        }
+        return InputSource(StringReader(cleaned.toString()))
+    }
+
+    private fun isIllegalXmlChar(ch: Char): Boolean {
+        val code = ch.code
+        return code == 0x00 ||
+            (code in 0x01..0x08) ||
+            code == 0x0B ||
+            code == 0x0C ||
+            (code in 0x0E..0x1F)
+    }
+
     private fun parseSharedStrings(xmlBytes: ByteArray): List<String> {
         val strings = mutableListOf<String>()
-        val parser = createSafeSaxParserFactory().newSAXParser()
-
         val handler = object : DefaultHandler() {
             private var inSi = false
             private var inText = false
@@ -258,14 +388,22 @@ object XlsxWorkbookReader {
             }
         }
 
-        parser.parse(InputSource(ByteArrayInputStream(xmlBytes)), handler)
+        try {
+            val parser = createSafeSaxParserFactory().newSAXParser()
+            parser.parse(sanitizeXmlToInputSource(xmlBytes), handler)
+        } catch (e: OutOfMemoryError) {
+            throw XlsxReadException("Memori tidak cukup saat membaca daftar teks (sharedStrings) Excel.", e)
+        } catch (e: Exception) {
+            throw XlsxReadException(
+                "Data teks di dalam file Excel rusak (sharedStrings.xml): ${e.message ?: "format XML tidak valid"}",
+                e
+            )
+        }
         return strings
     }
 
     private fun parseWorkbookRels(xmlBytes: ByteArray): Map<String, String> {
         val rels = linkedMapOf<String, String>()
-        val parser = createSafeSaxParserFactory().newSAXParser()
-
         val handler = object : DefaultHandler() {
             override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
                 val tag = effectiveLocalName(localName, qName)
@@ -279,14 +417,20 @@ object XlsxWorkbookReader {
             }
         }
 
-        parser.parse(InputSource(ByteArrayInputStream(xmlBytes)), handler)
+        try {
+            val parser = createSafeSaxParserFactory().newSAXParser()
+            parser.parse(sanitizeXmlToInputSource(xmlBytes), handler)
+        } catch (e: Exception) {
+            throw XlsxReadException(
+                "Relasi worksheet Excel tidak valid (workbook.xml.rels): ${e.message ?: "format XML tidak valid"}",
+                e
+            )
+        }
         return rels
     }
 
     private fun parseWorkbookSheets(xmlBytes: ByteArray): List<WorkbookSheetRef> {
         val refs = mutableListOf<WorkbookSheetRef>()
-        val parser = createSafeSaxParserFactory().newSAXParser()
-
         val handler = object : DefaultHandler() {
             override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
                 val tag = effectiveLocalName(localName, qName)
@@ -301,7 +445,15 @@ object XlsxWorkbookReader {
             }
         }
 
-        parser.parse(InputSource(ByteArrayInputStream(xmlBytes)), handler)
+        try {
+            val parser = createSafeSaxParserFactory().newSAXParser()
+            parser.parse(sanitizeXmlToInputSource(xmlBytes), handler)
+        } catch (e: Exception) {
+            throw XlsxReadException(
+                "Daftar sheet Excel rusak (workbook.xml): ${e.message ?: "format XML tidak valid"}",
+                e
+            )
+        }
         return refs
     }
 
@@ -316,11 +468,14 @@ object XlsxWorkbookReader {
         return null
     }
 
-    private fun parseWorksheet(xmlBytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
+    private fun parseWorksheet(
+        xmlBytes: ByteArray,
+        sharedStrings: List<String>,
+        sheetName: String
+    ): List<List<String>> {
         val rowsMap = sortedMapOf<Int, MutableList<Pair<Int, String>>>()
         var maxRowIdx = -1
         var maxColIdx = -1
-        val parser = createSafeSaxParserFactory().newSAXParser()
 
         val handler = object : DefaultHandler() {
             private var currentRowIdx = -1
@@ -398,7 +553,17 @@ object XlsxWorkbookReader {
             }
         }
 
-        parser.parse(InputSource(ByteArrayInputStream(xmlBytes)), handler)
+        try {
+            val parser = createSafeSaxParserFactory().newSAXParser()
+            parser.parse(sanitizeXmlToInputSource(xmlBytes), handler)
+        } catch (e: OutOfMemoryError) {
+            throw XlsxReadException("Memori tidak cukup saat membaca sheet '$sheetName'.", e)
+        } catch (e: Exception) {
+            throw XlsxReadException(
+                "Isi sheet '$sheetName' rusak atau tidak valid: ${e.message ?: "format XML tidak sesuai"}",
+                e
+            )
+        }
 
         if (maxRowIdx < 0 || maxColIdx < 0) return emptyList()
 
@@ -441,19 +606,30 @@ object XlsxWorkbookReader {
 
     /**
      * Converts Excel numeric strings cleanly (e.g., "12345.0" or "1.2345E4" -> "12345").
+     * Guards against extreme exponents (e.g., "1E999999999") that could cause ArithmeticException or OOM.
      * Preserves non-numeric strings as-is.
      */
     internal fun formatExcelNumericValue(raw: String): String {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
+        if (trimmed.isEmpty() || trimmed.length > MAX_NUMERIC_PLAIN_LENGTH) return raw
         return try {
             val bd = BigDecimal(trimmed)
             val stripped = bd.stripTrailingZeros()
-            if (stripped.scale() <= 0) {
-                stripped.toPlainString()
+            val scale = stripped.scale()
+            val precision = stripped.precision()
+            val integerDigits = precision - scale
+            if (kotlin.math.abs(scale) > MAX_NUMERIC_MAGNITUDE ||
+                kotlin.math.abs(integerDigits) > MAX_NUMERIC_MAGNITUDE
+            ) {
+                trimmed
             } else {
-                stripped.toPlainString()
+                val plain = stripped.toPlainString()
+                if (plain.length > MAX_NUMERIC_PLAIN_LENGTH) trimmed else plain
             }
+        } catch (_: ArithmeticException) {
+            trimmed
+        } catch (_: NumberFormatException) {
+            raw
         } catch (_: Exception) {
             raw
         }
@@ -491,7 +667,8 @@ object XlsxWorkbookReader {
         var total = 0L
         while (true) {
             val read = input.read(buffer)
-            if (read <= 0) break
+            if (read == -1) break
+            if (read == 0) continue
             total += read
             if (total > maxBytes) {
                 throw XlsxReadException("Ukuran file melebihi batas aman pemrosesan.")

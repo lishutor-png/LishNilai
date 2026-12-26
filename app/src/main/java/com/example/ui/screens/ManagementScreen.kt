@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,7 @@ import com.example.data.local.AppDatabase
 import com.example.domain.GradingEngine
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.LishNilaiViewModel
+import com.example.util.XlsxTemplateWriter
 import kotlinx.coroutines.launch
 
 enum class ManageSubTab {
@@ -176,6 +178,54 @@ fun ManagementScreen(
                 context = context,
                 uri = uri,
                 targetSingleClassId = null
+            )
+        }
+    }
+
+    // SAF Document Creator for saving Excel (.xlsx) student import template
+    val templateSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(XlsxTemplateWriter.XLSX_MIME_TYPE)
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.saveExcelTemplateToUri(context, uri)
+        }
+    }
+
+    fun launchDocumentPickerSafely(
+        launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>,
+        preferredMimeTypes: Array<String>
+    ) {
+        try {
+            launcher.launch(preferredMimeTypes)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                launcher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                viewModel.showMessage(
+                    "Aplikasi pemilih file tidak ditemukan di perangkat ini.",
+                    isError = true
+                )
+            }
+        } catch (e: Exception) {
+            viewModel.showMessage(
+                "Tidak dapat membuka pemilih file: ${e.message ?: "terjadi kesalahan"}",
+                isError = true
+            )
+        }
+    }
+
+    fun launchTemplateSaveSafely() {
+        try {
+            templateSaveLauncher.launch(XlsxTemplateWriter.DEFAULT_TEMPLATE_FILE_NAME)
+        } catch (_: ActivityNotFoundException) {
+            viewModel.showMessage(
+                "Pemilih lokasi simpan tidak tersedia. Gunakan tombol Bagikan Template.",
+                isError = true
+            )
+        } catch (e: Exception) {
+            viewModel.showMessage(
+                "Gagal membuka dialog simpan template: ${e.message ?: "terjadi kesalahan"}",
+                isError = true
             )
         }
     }
@@ -320,7 +370,8 @@ fun ManagementScreen(
 
                     OutlinedButton(
                         onClick = {
-                            documentPickerLauncher.launch(
+                            launchDocumentPickerSafely(
+                                documentPickerLauncher,
                                 arrayOf(
                                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                     "application/vnd.ms-excel",
@@ -458,15 +509,33 @@ fun ManagementScreen(
                             .padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (students.isEmpty()) {
-                                "Belum ada data siswa di kelas ${selectedClass?.name ?: ""}. Gunakan tombol di atas untuk menambah siswa atau impor file CSV/Excel."
-                            } else {
-                                "Tidak ada siswa yang sesuai dengan pencarian atau filter."
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = if (students.isEmpty()) {
+                                    "Belum ada data siswa di kelas ${selectedClass?.name ?: ""}. Gunakan tombol di atas untuk menambah siswa atau impor file CSV/Excel."
+                                } else {
+                                    "Tidak ada siswa yang sesuai dengan pencarian atau filter."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                            if (students.isEmpty()) {
+                                OutlinedButton(
+                                    onClick = { launchTemplateSaveSafely() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_state_download_template_button")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Download Template Excel (.xlsx)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -1214,7 +1283,8 @@ fun ManagementScreen(
                                 ) {
                                     Button(
                                         onClick = {
-                                            multiSheetExcelPickerLauncher.launch(
+                                            launchDocumentPickerSafely(
+                                                multiSheetExcelPickerLauncher,
                                                 arrayOf(
                                                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                                     "application/vnd.ms-excel",
@@ -1242,7 +1312,8 @@ fun ManagementScreen(
                                     }
                                     FilledTonalButton(
                                         onClick = {
-                                            documentPickerLauncher.launch(
+                                            launchDocumentPickerSafely(
+                                                documentPickerLauncher,
                                                 arrayOf(
                                                     "text/csv",
                                                     "text/comma-separated-values",
@@ -1261,6 +1332,36 @@ fun ManagementScreen(
                                         Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Impor CSV", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { launchTemplateSaveSafely() },
+                                        enabled = !isImportBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("download_excel_template_button")
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Template Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.shareExcelTemplate(context) },
+                                        enabled = !isImportBusy,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("share_excel_template_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Bagikan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
                                 }
                             }

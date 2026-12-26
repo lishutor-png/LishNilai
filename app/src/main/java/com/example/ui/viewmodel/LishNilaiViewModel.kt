@@ -28,12 +28,12 @@ import com.example.util.RawSpreadsheetSheet
 import com.example.util.RawSpreadsheetWorkbook
 import com.example.util.SheetConflictAction
 import com.example.util.SpreadsheetImportEngine
+import com.example.util.XlsxTemplateWriter
 import com.example.util.XlsxWorkbookReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
 import java.io.File
 
 enum class MainTab {
@@ -534,55 +534,81 @@ class LishNilaiViewModel(application: Application) : AndroidViewModel(applicatio
             _isImportBusy.value = true
             try {
                 val fileName = resolveDisplayFileName(context, uri)
-                val rawBytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException("Tidak dapat membuka file yang dipilih.")
-                }
+                val fallbackSubject = selectedClass.value?.subject ?: "Umum"
 
-                if (rawBytes.isEmpty()) {
-                    showMessage("File kosong atau tidak dapat dibaca.", true)
-                    return@launch
-                }
-
-                val workbook: RawSpreadsheetWorkbook = withContext(Dispatchers.IO) {
-                    when {
-                        XlsxWorkbookReader.isLegacyXlsBytes(rawBytes) -> {
-                            throw XlsxWorkbookReader.XlsxReadException(
-                                "Format Excel lama (.xls) atau terproteksi sandi tidak didukung. Simpan ulang sebagai .xlsx."
+                val (workbook, existingClasses, existingStudentsByClass, previews) = withContext(Dispatchers.IO) {
+                    val tempFile = File.createTempFile("import_temp_", ".tmp", context.cacheDir)
+                    try {
+                        val size = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            XlsxWorkbookReader.copyStreamToTempFile(
+                                inputStream = stream,
+                                destination = tempFile,
+                                maxBytes = XlsxWorkbookReader.MAX_IMPORT_FILE_BYTES
                             )
+                        } ?: throw IllegalStateException("Tidak dapat membuka file yang dipilih.")
+
+                        if (size == 0L) {
+                            throw IllegalStateException("File kosong atau tidak dapat dibaca.")
                         }
-                        XlsxWorkbookReader.isXlsxFileName(fileName) || XlsxWorkbookReader.isZipOrXlsxBytes(rawBytes) -> {
-                            XlsxWorkbookReader.readWorkbook(ByteArrayInputStream(rawBytes), fileName)
-                        }
-                        else -> {
-                            val decoded = CsvParserAndWriter.decodeBytes(rawBytes)
-                            val rows = CsvParserAndWriter.parseToRows(decoded)
-                            if (rows.isEmpty()) {
-                                throw IllegalStateException("Tidak ada baris data yang ditemukan di file CSV.")
+
+                        val header = tempFile.inputStream().use { input ->
+                            val buf = ByteArray(8)
+                            var offset = 0
+                            while (offset < buf.size) {
+                                val read = input.read(buf, offset, buf.size - offset)
+                                if (read == -1) break
+                                if (read > 0) offset += read
                             }
-                            val sheetLabel = fileName.substringBeforeLast('.').ifBlank { "Data CSV" }
-                            RawSpreadsheetWorkbook(
-                                fileType = ImportFileType.CSV,
-                                fileName = fileName,
-                                sheets = listOf(RawSpreadsheetSheet(index = 0, name = sheetLabel, rows = rows))
-                            )
+                            if (offset == buf.size) buf else buf.copyOf(offset)
                         }
+
+                        val parsedWorkbook: RawSpreadsheetWorkbook = when {
+                            XlsxWorkbookReader.isLegacyXlsBytes(header) -> {
+                                throw XlsxWorkbookReader.XlsxReadException(
+                                    "Format Excel lama (.xls) atau terproteksi sandi tidak didukung. Simpan ulang sebagai .xlsx."
+                                )
+                            }
+                            XlsxWorkbookReader.isXlsxFileName(fileName) || XlsxWorkbookReader.isZipOrXlsxBytes(header) -> {
+                                XlsxWorkbookReader.readWorkbookFromFile(tempFile, fileName)
+                            }
+                            else -> {
+                                val rawBytes = tempFile.readBytes()
+                                val decoded = CsvParserAndWriter.decodeBytes(rawBytes)
+                                val rows = CsvParserAndWriter.parseToRows(decoded)
+                                if (rows.isEmpty()) {
+                                    throw IllegalStateException("Tidak ada baris data yang ditemukan di file CSV.")
+                                }
+                                val sheetLabel = fileName.substringBeforeLast('.').ifBlank { "Data CSV" }
+                                RawSpreadsheetWorkbook(
+                                    fileType = ImportFileType.CSV,
+                                    fileName = fileName,
+                                    sheets = listOf(RawSpreadsheetSheet(index = 0, name = sheetLabel, rows = rows))
+                                )
+                            }
+                        }
+
+                        val classes = repository.getAllClassesDirect()
+                        val studentsByClass = repository.getAllStudentsGroupedByClassDirect()
+                        val sheetPreviews = SpreadsheetImportEngine.buildWorkbookPreviews(
+                            workbook = parsedWorkbook,
+                            existingClasses = classes,
+                            existingStudentsByClass = studentsByClass,
+                            fallbackSubject = fallbackSubject,
+                            targetSingleClassId = targetSingleClassId
+                        )
+                        ImportPrepBundle(parsedWorkbook, classes, studentsByClass, sheetPreviews)
+                    } finally {
+                        runCatching { tempFile.delete() }
                     }
                 }
 
-                val existingClasses = repository.getAllClassesDirect()
-                val existingStudentsByClass = repository.getAllStudentsGroupedByClassDirect()
+                if (previews.isEmpty()) {
+                    showMessage("Tidak ada sheet berisi data yang dapat diimpor dari file ini.", true)
+                    return@launch
+                }
+
                 cachedImportClasses = existingClasses
                 cachedImportStudentsByClass = existingStudentsByClass
-
-                val fallbackSubject = selectedClass.value?.subject ?: "Umum"
-                val previews = SpreadsheetImportEngine.buildWorkbookPreviews(
-                    workbook = workbook,
-                    existingClasses = existingClasses,
-                    existingStudentsByClass = existingStudentsByClass,
-                    fallbackSubject = fallbackSubject,
-                    targetSingleClassId = targetSingleClassId
-                )
 
                 val initialTab = previews.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: 0
                 _importSession.value = ImportSessionState(
@@ -592,10 +618,56 @@ class LishNilaiViewModel(application: Application) : AndroidViewModel(applicatio
                     sheets = previews,
                     activeSheetIndex = initialTab
                 )
+            } catch (_: OutOfMemoryError) {
+                showMessage("Memori perangkat tidak cukup untuk memproses file ini. Hapus gambar/sheet kosong di Excel lalu coba lagi.", true)
+            } catch (e: SecurityException) {
+                showMessage("Izin akses file ditolak. Silakan pilih ulang file melalui pemilih dokumen.", true)
             } catch (e: Exception) {
                 showMessage(e.message ?: "Gagal membaca file impor.", true)
             } finally {
                 _isImportBusy.value = false
+            }
+        }
+    }
+
+    private data class ImportPrepBundle(
+        val workbook: RawSpreadsheetWorkbook,
+        val existingClasses: List<SchoolClass>,
+        val existingStudentsByClass: Map<Long, List<Student>>,
+        val previews: List<com.example.util.SheetImportPreview>
+    )
+
+    fun saveExcelTemplateToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        XlsxTemplateWriter.writeStudentImportTemplateToStream(out)
+                        out.flush()
+                    } ?: throw IllegalStateException("Tidak dapat membuka lokasi penyimpanan.")
+                }
+                showMessage("Template Excel (.xlsx) berhasil disimpan!")
+            } catch (e: Exception) {
+                showMessage("Gagal menyimpan template Excel: ${e.message}", true)
+            }
+        }
+    }
+
+    fun shareExcelTemplate(context: Context) {
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    XlsxTemplateWriter.createTemplateFileInCache(context)
+                }
+                ExportHelper.shareGeneratedFile(
+                    context = context,
+                    file = file,
+                    mimeType = XlsxTemplateWriter.XLSX_MIME_TYPE,
+                    title = "Bagikan Template Import Siswa (.xlsx)"
+                )
+                showMessage("Template Excel (.xlsx) siap dibagikan!")
+            } catch (e: Exception) {
+                showMessage("Gagal menyiapkan template Excel: ${e.message}", true)
             }
         }
     }
@@ -983,6 +1055,44 @@ class LishNilaiViewModel(application: Application) : AndroidViewModel(applicatio
                 showMessage("Penilaian '${assessment.title}' dihapus!")
             } catch (e: Exception) {
                 showMessage("Gagal menghapus penilaian: ${e.message}", true)
+            }
+        }
+    }
+
+    fun copyAssessmentToClasses(
+        sourceAssessment: Assessment,
+        targetClasses: List<SchoolClass>,
+        newTitle: String,
+        useTargetClassDefaultKkm: Boolean
+    ) {
+        if (targetClasses.isEmpty()) {
+            showMessage("Pilih minimal satu kelas tujuan.", true)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val createdIds = repository.copyAssessmentToClasses(
+                    sourceAssessmentId = sourceAssessment.id,
+                    targetClassIds = targetClasses.map { it.id },
+                    newTitle = newTitle,
+                    useTargetClassDefaultKkm = useTargetClassDefaultKkm
+                )
+                val indicatorCount = repository.ensureLegacyIndicators(sourceAssessment).count { it.isActive }
+                if (createdIds.isNotEmpty()) {
+                    val label = if (createdIds.size == 1) {
+                        targetClasses.first().name
+                    } else {
+                        "${createdIds.size} kelas"
+                    }
+                    showMessage(
+                        "Penilaian '${newTitle.trim().ifBlank { sourceAssessment.title }}' " +
+                            "($indicatorCount indikator) berhasil disalin ke $label tanpa nilai siswa."
+                    )
+                } else {
+                    showMessage("Tidak ada kelas tujuan yang valid.", true)
+                }
+            } catch (e: Exception) {
+                showMessage("Gagal menyalin penilaian: ${e.message}", true)
             }
         }
     }
